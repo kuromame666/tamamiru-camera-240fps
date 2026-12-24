@@ -65,6 +65,20 @@ jobs:
           python3 tests/test_xcode_help_probe.py
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
+      - name: Nonsecret masking canary (review before signing)
+        run: |
+          set -euo pipefail
+          test "${RUNNER_DEBUG:-}" != 1
+          python3 -I -u - <<'PYCODE'
+          import hashlib, os
+          raw = "CANARY_DUMMY_RAW_" + os.urandom(16).hex()
+          derived = "CANARY_DUMMY_DERIVED_" + hashlib.sha256(raw.encode("ascii")).hexdigest()
+          print("::add-mask::" + raw)
+          print("::add-mask::" + derived)
+          print("MASK_CANARY_RAW=" + raw)
+          print("MASK_CANARY_DERIVED=" + derived)
+          print("MASK_CANARY_DONE")
+          PYCODE
   sign:
     needs: verify
     if: >-
