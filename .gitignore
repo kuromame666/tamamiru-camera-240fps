@@ -1,0 +1,21 @@
+# Local build output and machine-local metadata
+.ci-derived/
+DerivedData/
+build/
+*.xcarchive
+*.ipa
+*.p12
+*.p8
+*.mobileprovision
+*.cer
+*.key
+*.pem
+.env*
+__pycache__/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+*.mov
+*.mp4
+Captures/
+release-artifacts/
