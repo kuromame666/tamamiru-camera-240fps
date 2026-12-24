@@ -1,0 +1,92 @@
+name: Xcode help paragraph diagnostic
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_diagnostic:
+        description: Read one public Xcode help paragraph
+        type: boolean
+        required: true
+        default: false
+permissions: {}
+concurrency:
+  group: xcode-help-paragraph
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: >-
+      inputs.authorize_diagnostic &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected == true &&
+      github.run_attempt == 1 &&
+      github.actor == github.repository_owner &&
+      github.actor_id == github.repository_owner_id &&
+      github.triggering_actor == github.actor
+    runs-on: macos-26-intel
+    timeout-minutes: 3
+    steps:
+      - name: Read single bounded public help paragraph
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ARCH:-}" = X64
+          test "$(uname -m)" = x86_64
+          python3 - <<'PYHELP'
+          """Extract only one bounded, sanitized public Xcode help paragraph."""
+          import re,subprocess,sys
+          KEY='testFlightInternalTestingOnly'
+          def extract(text):
+              heads=list(re.finditer(r'(?m)^[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]*:[ \t]*([A-Za-z]+)[ \t]*$',text))
+              matches=[(i,h) for i,h in enumerate(heads) if h[1]==KEY]
+              if len(matches)!=1:return None
+              i,h=matches[0]
+              if h[2]!='Bool':return None
+              end=heads[i+1].start() if i+1<len(heads) else len(text)
+              # Strict first paragraph only. Ignore leading blank lines after the key,
+              # then require an indented description block. The first blank line ends
+              # that paragraph; never concatenate subsequent paragraph/section prose.
+              heading_indent=len(h[0])-len(h[0].lstrip(' \t'))
+              prefix=h[0][:heading_indent]
+              lines=text[h.end():end].splitlines()
+              paragraph_lines=[]
+              indentation=None
+              bounded=False
+              for line in lines:
+                  if not line.strip():
+                      if paragraph_lines:
+                          bounded=True
+                          break
+                      continue
+                  lead=line[:len(line)-len(line.lstrip(' \t'))]
+                  words=line.strip()
+                  if not lead.startswith(prefix) or len(lead)<=len(prefix):return None
+                  if indentation is None:indentation=lead
+                  if lead!=indentation:return None
+                  # Ambiguous new heading, section banner, or a second sentence after
+                  # a completed line without a paragraph boundary is not proven wrapping.
+                  if re.fullmatch(r'[A-Z][A-Z0-9 _-]+',words) or re.fullmatch(r'[A-Za-z][A-Za-z0-9 _-]+:',words):return None
+                  if paragraph_lines and paragraph_lines[-1].rstrip().endswith(('.', '!', '?')):return None
+                  paragraph_lines.append(words)
+              if not paragraph_lines or (not bounded and i+1==len(heads)):return None
+              raw=' '.join(paragraph_lines)
+              # Never expose terminal escapes, paths, identifiers resembling tokens,
+              # URLs, or arbitrary tail sections. Only ordinary public prose.
+              if len(raw)>1800 or not re.fullmatch(r"[A-Za-z0-9 \t\r\n.,;:()'’\-]+",raw):return None
+              paragraph=' '.join(raw.split())
+              if not 1<=len(paragraph)<=500:return None
+              if re.search(r'(?i)\b(?:[0-9a-f]{16,}|[A-Z0-9]{20,}|password|secret|token|credential|private key)\b',paragraph):return None
+              return paragraph
+          def run():
+              try:
+                  p=subprocess.run(['xcodebuild','-help'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,check=False)
+                  if p.returncode!=0:raise ValueError()
+                  paragraph=extract((p.stdout+p.stderr).decode('utf-8','strict'))
+                  if paragraph is None:raise ValueError()
+                  print('PUBLIC_XCODE_HELP_PARAGRAPH '+KEY+' : Bool')
+                  print(paragraph)
+                  print('HELP_PARAGRAPH_CAPTURED_NOT_UPLOAD_AUTHORIZATION')
+                  return 0
+              except BaseException:
+                  print('HELP_PARAGRAPH_UNCONFIRMED')
+                  return 2
+          if __name__=='__main__':sys.exit(run())
+          PYHELP
