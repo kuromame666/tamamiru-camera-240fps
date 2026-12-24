@@ -1,0 +1,178 @@
+"""Owner-only signature proof. No upload path, no artifact/log publication."""
+import base64,datetime as dt,hashlib,json,os,pathlib,plistlib,re,secrets,shlex,signal,subprocess,sys,tempfile,time,uuid,zipfile
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+class Gate(Exception):pass
+def need(condition):
+    if not condition:raise Gate()
+def sha(b):return hashlib.sha256(b).hexdigest()
+def read(p):return plistlib.loads(p.read_bytes())
+def has(s,pattern):return isinstance(s,str) and re.fullmatch(pattern,s) is not None
+def guard(env,head=None):
+    owner=env.get("GITHUB_REPOSITORY_OWNER")
+    owner_id=env.get("GITHUB_REPOSITORY_OWNER_ID")
+    approved=env.get("APPROVED_SHA")
+    wf=env.get("APPROVED_WORKFLOW_SHA")
+    need(env.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and env.get("GITHUB_REF")=="refs/heads/main" and env.get("GITHUB_REF_PROTECTED")=="true" and env.get("GITHUB_RUN_ATTEMPT")=="1")
+    need(bool(owner) and env.get("GITHUB_ACTOR")==owner and env.get("GITHUB_TRIGGERING_ACTOR")==owner)
+    need(has(owner_id,r"[0-9]+") and env.get("GITHUB_ACTOR_ID")==owner_id)
+    # Pins are independently approved in owner-controlled settings. Hashes avoid
+    # placing the raw owner values into the automatically rendered step env.
+    login_pin=env.get("APPROVED_OWNER_LOGIN_SHA256")
+    id_pin=env.get("APPROVED_OWNER_ID_SHA256")
+    need(has(login_pin,r"[0-9a-f]{64}") and has(id_pin,r"[0-9a-f]{64}") and sha(owner.encode())==login_pin and sha(owner_id.encode())==id_pin)
+    need(has(env.get("APPROVED_REPOSITORY_ID"),r"[0-9]+") and env.get("GITHUB_REPOSITORY_ID")==env.get("APPROVED_REPOSITORY_ID"))
+    need(has(approved,r"[0-9a-f]{40}") and has(wf,r"[0-9a-f]{40}") and env.get("GITHUB_SHA")==approved==env.get("QA_APPROVED_SHA") and env.get("GITHUB_WORKFLOW_SHA")==wf==approved)
+    need(env.get("SETTINGS_REVIEWED")=="true" and env.get("RUNNER_DEBUG")!="1" and env.get("ACTIONS_STEP_DEBUG","").lower()!="true" and env.get("ACTIONS_RUNNER_DEBUG","").lower()!="true")
+    if head is not None:need(head==approved)
+def source_gate():
+    guard(os.environ)
+    head=subprocess.check_output(["git","rev-parse","HEAD"],stderr=subprocess.DEVNULL,text=True).strip()
+    guard(os.environ,head)
+    need(not subprocess.check_output(["git","status","--porcelain","--untracked-files=all"],stderr=subprocess.DEVNULL))
+    m=ROOT/"SOURCE-SHA256SUMS";entries=[line.split("  ",1) for line in m.read_text().splitlines()]
+    tracked=subprocess.check_output(["git","ls-files","-z"],stderr=subprocess.DEVNULL).decode().split("\0")
+    paths={p for _,p in entries};need(len(paths)==len(entries) and paths==set(tracked)-{"","SOURCE-SHA256SUMS"})
+    for digest,path in entries:
+        q=ROOT/path
+        need(has(digest,r"[0-9a-f]{64}") and not q.is_symlink() and q.is_file() and q.resolve().is_relative_to(ROOT) and sha(q.read_bytes())==digest)
+def policy(p):
+    need(type(p) is dict and set(p)=={"bundle","team","profile_name","profile_uuid","profile_sha256","leaf_sha256","platforms","version","build"})
+    need(has(p["bundle"],r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+") and p["bundle"]!="org.example.tamamiru.camera")
+    need(has(p["team"],r"[A-Z0-9]{10}") and isinstance(p["profile_name"],str) and bool(p["profile_name"].strip()))
+    need(has(p["profile_uuid"],r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}") and str(uuid.UUID(p["profile_uuid"]))==p["profile_uuid"])
+    need(has(p["profile_sha256"],r"[0-9a-f]{64}") and has(p["leaf_sha256"],r"[0-9a-f]{64}"))
+    need(p["platforms"] in (["iOS"],["iOS","xrOS","visionOS"]))
+    info=read(ROOT/"CaptureTest/Info.plist")
+    need(p["version"]==info["CFBundleShortVersionString"] and p["build"]==info["CFBundleVersion"])
+    return p
+POLICY_FIELDS=("BUNDLE","TEAM","PROFILE_NAME","PROFILE_UUID","PROFILE_SHA256","LEAF_SHA256","PLATFORMS","VERSION","BUILD")
+SECRET_KEYS=tuple("RELEASE_"+name for name in POLICY_FIELDS)+("RELEASE_PROFILE_B64","RELEASE_P12_B64","RELEASE_P12_PASSWORD")
+def parse_secrets(inputs):
+    need(set(inputs)==set(SECRET_KEYS))
+    need(all(isinstance(x,str) and bool(x) and "\n" not in x and "\r" not in x and "\x00" not in x for x in inputs.values()))
+    p={name.lower():inputs["RELEASE_"+name] for name in POLICY_FIELDS}
+    platforms={"ios":["iOS"],"ios-xros-visionos":["iOS","xrOS","visionOS"]}
+    need(p["platforms"] in platforms);p["platforms"]=platforms[p["platforms"]]
+    q=policy(p)
+    raw=base64.b64decode(inputs["RELEASE_PROFILE_B64"],validate=True)
+    p12=base64.b64decode(inputs["RELEASE_P12_B64"],validate=True)
+    need(raw and p12 and base64.b64encode(raw).decode()==inputs["RELEASE_PROFILE_B64"] and base64.b64encode(p12).decode()==inputs["RELEASE_P12_B64"])
+    return q,raw,p12,inputs["RELEASE_P12_PASSWORD"]
+def profile(raw,p,q,now=None):
+    need(isinstance(raw,bytes) and sha(raw)==q["profile_sha256"])
+    need(str(p.get("UUID","")).lower()==q["profile_uuid"] and p.get("Name")==q["profile_name"] and p.get("Platform")==q["platforms"])
+    need(p.get("TeamIdentifier")==[q["team"]] and "ProvisionedDevices" not in p and p.get("ProvisionsAllDevices",False) is False)
+    e=p.get("Entitlements",{});app=q["team"]+"."+q["bundle"]
+    need(e.get("application-identifier")==app and e.get("com.apple.developer.team-identifier")==q["team"] and e.get("get-task-allow",False) is False and e.get("beta-reports-active") is True)
+    expiry=p.get("ExpirationDate");need(isinstance(expiry,dt.datetime))
+    if expiry.tzinfo is None:expiry=expiry.replace(tzinfo=dt.timezone.utc)
+    need(expiry>(now or dt.datetime.now(dt.timezone.utc)))
+    cert=p.get("DeveloperCertificates")
+    need(isinstance(cert,list) and len(cert)==1 and isinstance(cert[0],bytes) and sha(cert[0])==q["leaf_sha256"])
+    return hashlib.sha1(cert[0]).hexdigest().upper()
+def signed_entitlements(e,q):
+    app=q["team"]+"."+q["bundle"]
+    need(set(e)<={"application-identifier","com.apple.developer.team-identifier","get-task-allow","beta-reports-active","keychain-access-groups"})
+    need(e.get("application-identifier")==app and e.get("com.apple.developer.team-identifier")==q["team"] and e.get("get-task-allow",False) is False and e.get("beta-reports-active") is True)
+    if "keychain-access-groups" in e:need(e["keychain-access-groups"]==[app])
+def signed_info(i,q):
+    need(i.get("CFBundleDisplayName")=="たまみるカメラ" and i.get("CFBundleIdentifier")==q["bundle"] and i.get("CFBundleShortVersionString")==q["version"] and i.get("CFBundleVersion")==q["build"])
+    need(i.get("DTPlatformName")=="iphoneos" and i.get("CFBundleSupportedPlatforms")==["iPhoneOS"] and i.get("MinimumOSVersion")=="17.0" and i.get("UIDeviceFamily")==[1])
+    need({k for k in i if k.endswith("UsageDescription")}=={"NSCameraUsageDescription"})
+def export_options(q,leaf):
+    return {"method":"app-store-connect","destination":"export","testFlightInternalTestingOnly":True,"signingStyle":"manual","teamID":q["team"],"manageAppVersionAndBuildNumber":False,"provisioningProfiles":{q["bundle"]:q["profile_uuid"]},"signingCertificate":leaf}
+def identity(text,leaf):
+    need(len([l for l in text.splitlines() if re.match(r'^\s*\d+\)\s+'+re.escape(leaf)+r'\s+"iPhone Distribution:',l.strip(),re.I)])==1)
+class Runner:
+    def __init__(self,seconds=540):self.end=time.monotonic()+seconds
+    def call(self,cmd,cleanup=False):
+        budget=15 if cleanup else self.end-time.monotonic()
+        need(budget>0)
+        proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        try:
+            output,error=proc.communicate(timeout=budget)
+        except BaseException:
+            try:os.killpg(proc.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            proc.communicate();raise Gate() from None
+        if cmd==["xcodebuild","-help"]:return output+error
+        need(proc.returncode==0)
+        return output
+def decode(r,raw,w,name):
+    f=w/name;f.write_bytes(raw)
+    out=r.call(["security","cms","-D","-i",str(f)])
+    need(f.read_bytes()==raw)
+    return plistlib.loads(out)
+def verify_zip(ipa):
+    with zipfile.ZipFile(ipa) as z:
+        names=[i.filename for i in z.infolist()]
+        need(len(names)==len(set(names)) and z.testzip() is None)
+        for i in z.infolist():
+            p=pathlib.PurePosixPath(i.filename)
+            need(not p.is_absolute() and ".." not in p.parts and "\\" not in i.filename and ((i.external_attr>>16)&0o170000)!=0o120000)
+def sign(r,q,raw,p12,password,w,home):
+    version=r.call(["xcodebuild","-version"]).decode()
+    sdk=r.call(["xcrun","--sdk","iphoneos","--show-sdk-version"]).decode().strip()
+    need(re.search(r"^Xcode (\d+)\.",version,re.M) and int(re.search(r"^Xcode (\d+)\.",version,re.M)[1])>=26 and re.fullmatch(r"\d+(\.\d+)*",sdk) and int(sdk.split(".")[0])>=26)
+    need(b"testFlightInternalTestingOnly" in r.call(["xcodebuild","-help"]))
+    leaf=profile(raw,decode(r,raw,w,"installed-snapshot.mobileprovision"),q)
+    original=shlex.split(r.call(["security","list-keychains","-d","user"]).decode())
+    key=w/"temporary.keychain-db";key_password=secrets.token_urlsafe(32)
+    pk=w/"distribution.p12";pk.write_bytes(p12)
+    target=home/"Library/Developer/Xcode/UserData/Provisioning Profiles"/(q["profile_uuid"]+".mobileprovision")
+    target.parent.mkdir(parents=True,exist_ok=True)
+    installed=False;created=False;switched=False;cleanup_failed=False
+    try:
+        need(not target.exists() and not target.is_symlink())
+        created=True;r.call(["security","create-keychain","-p",key_password,str(key)])
+        r.call(["security","set-keychain-settings","-lut","3600",str(key)])
+        r.call(["security","unlock-keychain","-p",key_password,str(key)])
+        switched=True;r.call(["security","list-keychains","-d","user","-s",str(key)])
+        r.call(["security","import",str(pk),"-k",str(key),"-P",password,"-T","/usr/bin/codesign","-T","/usr/bin/security"])
+        r.call(["security","set-key-partition-list","-S","apple-tool:,apple:,codesign:","-s","-k",key_password,str(key)])
+        identity(r.call(["security","find-identity","-v","-p","codesigning",str(key)]).decode(),leaf)
+        fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);installed=True
+        with os.fdopen(fd,"wb") as out:out.write(raw)
+        archive=w/"Capture.xcarchive";export=w/"export";options=w/"ExportOptions.plist";options.write_bytes(plistlib.dumps(export_options(q,leaf)))
+        r.call(["xcodebuild","archive","-project","TamamiruCaptureTest.xcodeproj","-scheme","TamamiruCaptureTest","-configuration","Release","-sdk","iphoneos","-destination","generic/platform=iOS","-archivePath",str(archive),"-derivedDataPath",str(w/"Derived"),"CODE_SIGNING_ALLOWED=YES","CODE_SIGNING_REQUIRED=YES","CODE_SIGN_STYLE=Manual","DEVELOPMENT_TEAM="+q["team"],"PRODUCT_BUNDLE_IDENTIFIER="+q["bundle"],"CODE_SIGN_IDENTITY="+leaf,"PROVISIONING_PROFILE_SPECIFIER="+q["profile_uuid"]])
+        r.call(["xcodebuild","-exportArchive","-archivePath",str(archive),"-exportPath",str(export),"-exportOptionsPlist",str(options)])
+        ipas=list(export.glob("*.ipa"));need(len(ipas)==1 and ipas[0].stat().st_size>0);ipa=ipas[0]
+        verify_zip(ipa);r.call(["ditto","-x","-k",str(ipa),str(w/"extracted")])
+        apps=list((w/"extracted/Payload").glob("*.app"));need(len(apps)==1 and apps[0].name=="TamamiruCaptureTest.app");app=apps[0]
+        r.call(["codesign","--verify","--deep","--strict",str(app)])
+        embedded=(app/"embedded.mobileprovision").read_bytes();need(profile(embedded,decode(r,embedded,w,"embedded-snapshot.mobileprovision"),q)==leaf)
+        signed_entitlements(plistlib.loads(r.call(["codesign","-d","--entitlements","-","--xml",str(app)])),q)
+        r.call(["codesign","-d","--extract-certificates="+str(w/"leaf-"),str(app)])
+        need(sha((w/"leaf-0").read_bytes())==q["leaf_sha256"])
+        signed_info(read(app/"Info.plist"),q)
+        need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy") and not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
+        # No upload, artifact, public receipt, or private output copying. Temporary directory owns the IPA.
+    finally:
+        if installed:
+            try:target.unlink()
+            except OSError:cleanup_failed=True
+        for condition,cmd in [(switched,["security","list-keychains","-d","user","-s",*original]),(created,["security","delete-keychain",str(key)])]:
+            if condition:
+                try:r.call(cmd,cleanup=True)
+                except Exception:cleanup_failed=True
+        need(not cleanup_failed)
+def main():
+    os.umask(0o077);sys.dont_write_bytecode=True
+    try:
+        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign"})
+        signing=sys.argv[1]=="sign"
+        inputs={k:os.environ.pop(k,None) for k in SECRET_KEYS}
+        need(os.environ.pop("RELEASE_POLICY_JSON",None) is None)
+        source_gate()
+        if not signing:print("OWNER_SOURCE_GATE_PASS");return 0
+        guard(os.environ)
+        q,raw,p12,password=parse_secrets(inputs)
+        def interrupt(*_):raise Gate()
+        signal.signal(signal.SIGTERM,interrupt);signal.signal(signal.SIGINT,interrupt)
+        with tempfile.TemporaryDirectory(prefix="camera-release-") as tmp:
+            sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home())
+        print("SIGNED_LOCAL_CHECK_PASS_NO_UPLOAD_NO_ARTIFACT");return 0
+    except BaseException:
+        # No exception details or subprocess output: logs are public.
+        print("OWNER_RELEASE_GATE_REJECTED",file=sys.stderr);return 2
+if __name__=="__main__":sys.exit(main())
