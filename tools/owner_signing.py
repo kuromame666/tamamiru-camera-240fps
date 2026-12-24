@@ -82,7 +82,12 @@ def signed_info(i,q):
 def export_options(q,leaf):
     return {"method":"app-store-connect","destination":"export","testFlightInternalTestingOnly":True,"signingStyle":"manual","teamID":q["team"],"manageAppVersionAndBuildNumber":False,"provisioningProfiles":{q["bundle"]:q["profile_uuid"]},"signingCertificate":leaf}
 def identity(text,leaf):
-    need(len([l for l in text.splitlines() if re.match(r'^\s*\d+\)\s+'+re.escape(leaf)+r'\s+"iPhone Distribution:',l.strip(),re.I)])==1)
+    # security find-identity -v -p codesigning: exactly one valid identity
+    # and its final count. Never skip malformed or unrelated records.
+    need(has(leaf,r"[0-9A-F]{40}") and isinstance(text,str))
+    need(all(ch=="\n" or ch.isprintable() for ch in text))
+    match=re.fullmatch(r' *1\) ([0-9A-F]{40}) "((?:Apple Distribution|iPhone Distribution): [^"\n]+)"\n *1 valid identities found\n',text)
+    need(match is not None and match[1]==leaf and bool(match[2].split(": ",1)[1].strip()))
 class Runner:
     def __init__(self,seconds=540):self.end=time.monotonic()+seconds
     def call(self,cmd,cleanup=False):
