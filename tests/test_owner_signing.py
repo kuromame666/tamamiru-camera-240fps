@@ -59,7 +59,7 @@ def scenario(fault):
                 if cmd==["xcodebuild","-help"]:return b"testFlightInternalTestingOnly"
                 if cmd[:3]==["security","cms","-D"]:return plistlib.dumps(p)
                 if cmd==["security","list-keychains","-d","user"]:return b'"/original.keychain"\n'
-                if cmd[:2]==["security","find-identity"]:return ('  1) '+leaf+' "iPhone Distribution: Synthetic"').encode()
+                if cmd[:2]==["security","find-identity"]:return ('  1) '+leaf+' "iPhone Distribution: Synthetic"\n     1 valid identities found\n').encode()
                 if cmd[:2]==["security","import"] and fault=="import":raise g.Gate()
                 if cmd[:2]==["xcodebuild","archive"]:
                     ck("archive only manual production settings",all(x in cmd for x in ["CODE_SIGNING_ALLOWED=YES","CODE_SIGN_STYLE=Manual","PRODUCT_BUNDLE_IDENTIFIER="+q["bundle"],"PROVISIONING_PROFILE_SPECIFIER="+q["profile_uuid"]]))
@@ -82,4 +82,40 @@ def scenario(fault):
         ck("keychain restore/delete attempted "+str(fault),any(c[0][:5]==["security","list-keychains","-d","user","-s"] and c[1] for c in calls) and any(c[0][:2]==["security","delete-keychain"] and c[1] for c in calls))
         ck("no upload invocation",not any(any(x in cmd for x in ["altool","iTMSTransporter","-upload-app","destination=upload"]) for cmd,_ in calls))
 for fault in [None,"import","archive","embedded","entitlement","leaf","cleanup"]:scenario(fault)
+# Modern Apple Distribution identity must be accepted only with exact pinned leaf.
+for label in ("Apple Distribution: Synthetic (ABCDEFGHIJ)", "iPhone Distribution: Synthetic"):
+    g.identity(f'  1) {leaf} "{label}"\n     1 valid identities found\n',leaf)
+    ck("distribution identity "+label,True)
+for line in (
+    f'  1) {leaf} "Apple Development: Synthetic"',
+    f'  1) {"0"*40} "Apple Distribution: Synthetic"',
+    f'  1) {leaf} "Apple Distribution: "',
+    f'  1) {leaf} "Apple Distribution: Synthetic" (CSSMERR_TP_CERT_REVOKED)',
+    f'  1) {leaf} "Apple Distribution: Synthetic"\n  2) {leaf} "iPhone Distribution: Synthetic"',
+    f'  1) {leaf} "Developer ID Application: Synthetic"',
+    f'  1) {leaf} "apple distribution: Synthetic"',
+):
+    deny("identity negative",lambda line=line:g.identity(line+"\n     1 valid identities found\n",leaf))
+row=f'  1) {leaf} "Apple Distribution: Synthetic (ABCDEFGHIJ)"'
+summary="     1 valid identities found"
+for body in (
+    row+"\n"+f'  2) {leaf} "malformed'+ "\n"+summary,
+    row+"\n     0 valid identities found",
+    row+"\n"+f'  2) {"0"*40} "Apple Distribution: Synthetic"'+"\n     2 valid identities found",
+    row+"\n"+f'  2) {"0"*40} "Apple Distribution: Synthetic"'+"\n"+summary,
+    row+"\n"+summary+"\nunknown",
+    "unknown\n"+row+"\n"+summary,
+    row+"\n\n"+summary,
+    row.replace("Synthetic","Syn\x00thetic")+"\n"+summary,
+    row.replace("Synthetic","Syn\x1bthetic")+"\n"+summary,
+    row.replace("Synthetic","Syn\u2028thetic")+"\n"+summary,
+    row.replace("Synthetic","Syn\u200bthetic")+"\n"+summary,
+    row.replace("1)","2)")+"\n"+summary,
+    row+"\n"+summary+"\n"+summary,
+    row,
+):
+    deny("full identity output negative",lambda body=body:g.identity(body+"\n",leaf))
+deny("truncated final newline",lambda:g.identity(row+"\n"+summary,leaf))
+g.identity(row.replace("Synthetic","日本語")+ "\n"+summary+"\n",leaf)
+ck("printable Unicode display name",True)
 print(f"OWNER_SIGNING_SYNTHETIC_PASS {len(checks)} checks {time.perf_counter()-t:.6f}s; no real signature or upload")
