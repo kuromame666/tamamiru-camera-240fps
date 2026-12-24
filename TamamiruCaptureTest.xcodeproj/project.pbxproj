@@ -1,0 +1,43 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A00000000000000000000001 = {isa = PBXProject; attributes = {LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500;}; buildConfigurationList = A00000000000000000000003; compatibilityVersion = "Xcode 14.0"; developmentRegion = ja; hasScannedForEncodings = 0; knownRegions = (ja,en,Base); mainGroup = A00000000000000000000004; productRefGroup = A00000000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000002); };
+  A00000000000000000000002 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000006; buildPhases = (A00000000000000000000007,A00000000000000000000008,A00000000000000000000009); buildRules = (); dependencies = (); name = TamamiruCaptureTest; productName = TamamiruCaptureTest; productReference = A0000000000000000000000A; productType = "com.apple.product-type.application"; };
+  A00000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000B,A0000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  A00000000000000000000004 = {isa = PBXGroup; children = (A0000000000000000000000D,A00000000000000000000005); sourceTree = "<group>";};
+  A00000000000000000000005 = {isa = PBXGroup; children = (A0000000000000000000000A); name = Products; sourceTree = "<group>";};
+  A00000000000000000000006 = {isa = XCConfigurationList; buildConfigurations = (A0000000000000000000000E,A0000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A00000000000000000000007 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000020,A00000000000000000000021,A00000000000000000000022,A00000000000000000000023,A00000000000000000000024); runOnlyForDeploymentPostprocessing = 0;};
+  A00000000000000000000008 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  A00000000000000000000009 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000025,A00000000000000000000026); runOnlyForDeploymentPostprocessing = 0;};
+  A0000000000000000000000A = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TamamiruCaptureTest.app; sourceTree = BUILT_PRODUCTS_DIR;};
+  A0000000000000000000000B = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; GCC_C_LANGUAGE_STANDARD = c11; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;}; name = Debug;};
+  A0000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; GCC_C_LANGUAGE_STANDARD = c11; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;}; name = Release;};
+  A0000000000000000000000D = {isa = PBXGroup; children = (A00000000000000000000010,A00000000000000000000011,A00000000000000000000012,A00000000000000000000013,A00000000000000000000014,A00000000000000000000015,A00000000000000000000016,A0000000000000000000001B); path = CaptureTest; sourceTree = "<group>";};
+  A0000000000000000000000E = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Manual; CODE_SIGNING_ALLOWED = NO; CODE_SIGNING_REQUIRED = NO; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = CaptureTest/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = "org.example.tamamiru.camera"; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_OBJC_BRIDGING_HEADER = CaptureTest/Bridge.h; TARGETED_DEVICE_FAMILY = 1; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_STRICT_CONCURRENCY = minimal;}; name = Debug;};
+  A0000000000000000000000F = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Manual; CODE_SIGNING_ALLOWED = NO; CODE_SIGNING_REQUIRED = NO; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = CaptureTest/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = "org.example.tamamiru.camera"; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_OBJC_BRIDGING_HEADER = CaptureTest/Bridge.h; TARGETED_DEVICE_FAMILY = 1; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_STRICT_CONCURRENCY = minimal;}; name = Release;};
+  A00000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTestApp.swift; sourceTree = "<group>";};
+  A00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureController.swift; sourceTree = "<group>";};
+  A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDiagnostics.swift; sourceTree = "<group>";};
+  A00000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bridge.h; sourceTree = "<group>";};
+  A00000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+  A00000000000000000000015 = {isa = PBXGroup; children = (A00000000000000000000017,A00000000000000000000018,A00000000000000000000019,A0000000000000000000001A); path = Core; sourceTree = "<group>";};
+  A00000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
+  A00000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = TM44Cadence.c; sourceTree = "<group>";};
+  A00000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TM44Cadence.h; sourceTree = "<group>";};
+  A00000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = CaptureWindow.c; sourceTree = "<group>";};
+  A0000000000000000000001A = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CaptureWindow.h; sourceTree = "<group>";};
+  A0000000000000000000001B = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>";};
+  A00000000000000000000020 = {isa = PBXBuildFile; fileRef = A00000000000000000000010;};
+  A00000000000000000000021 = {isa = PBXBuildFile; fileRef = A00000000000000000000011;};
+  A00000000000000000000022 = {isa = PBXBuildFile; fileRef = A00000000000000000000012;};
+  A00000000000000000000023 = {isa = PBXBuildFile; fileRef = A00000000000000000000017;};
+  A00000000000000000000024 = {isa = PBXBuildFile; fileRef = A00000000000000000000019;};
+  A00000000000000000000025 = {isa = PBXBuildFile; fileRef = A00000000000000000000016;};
+  A00000000000000000000026 = {isa = PBXBuildFile; fileRef = A0000000000000000000001B;};
+ };
+ rootObject = A00000000000000000000001;
+}
