@@ -1,0 +1,31 @@
+name: Unsigned iOS SDK and synthetic regression
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: unsigned-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unsigned:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Synthetic regressions and source manifest
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SOURCE-SHA256SUMS
+          python3 tests/test_public.py
+      - name: Compile unsigned simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          python3 tools/build_unsigned.py
+          python3 tools/verify_unsigned.py

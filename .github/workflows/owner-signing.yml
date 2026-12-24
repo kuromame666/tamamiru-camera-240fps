@@ -1,0 +1,102 @@
+name: Owner-only signing validation (no upload)
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_signing_only:
+        description: Authorize one local signature verification (IPA erased, no upload)
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: owner-signing
+  cancel-in-progress: false
+env:
+  APPROVED_SHA: ${{ vars.RELEASE_APPROVED_SHA }}
+  APPROVED_WORKFLOW_SHA: ${{ vars.RELEASE_APPROVED_WORKFLOW_SHA }}
+  APPROVED_REPOSITORY_ID: ${{ vars.RELEASE_APPROVED_REPOSITORY_ID }}
+  QA_APPROVED_SHA: ${{ vars.RELEASE_QA_APPROVED_SHA }}
+  SETTINGS_REVIEWED: ${{ vars.RELEASE_SETTINGS_REVIEWED }}
+  APPROVED_OWNER_LOGIN_SHA256: ${{ vars.RELEASE_APPROVED_OWNER_LOGIN_SHA256 }}
+  APPROVED_OWNER_ID_SHA256: ${{ vars.RELEASE_APPROVED_OWNER_ID_SHA256 }}
+jobs:
+  verify:
+    if: >-
+      inputs.authorize_signing_only &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected == true &&
+      github.run_attempt == 1 &&
+      github.repository_owner == vars.RELEASE_APPROVED_OWNER_LOGIN &&
+      github.repository_owner_id == vars.RELEASE_APPROVED_OWNER_ID &&
+      github.actor == github.repository_owner &&
+      github.actor_id == github.repository_owner_id &&
+      github.triggering_actor == github.actor &&
+      github.repository_id == vars.RELEASE_APPROVED_REPOSITORY_ID &&
+      github.sha == vars.RELEASE_APPROVED_SHA &&
+      github.sha == vars.RELEASE_QA_APPROVED_SHA &&
+      github.workflow_sha == vars.RELEASE_APPROVED_WORKFLOW_SHA &&
+      vars.RELEASE_SETTINGS_REVIEWED == 'true'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Approved source and synthetic regression
+        run: |
+          set -euo pipefail
+          python3 tools/owner_signing.py guard
+          python3 tests/test_public.py
+          python3 tests/test_owner_signing.py
+          python3 tools/build_unsigned.py
+          python3 tools/verify_unsigned.py
+  sign:
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' &&
+      inputs.authorize_signing_only &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected == true &&
+      github.run_attempt == 1 &&
+      github.repository_owner == vars.RELEASE_APPROVED_OWNER_LOGIN &&
+      github.repository_owner_id == vars.RELEASE_APPROVED_OWNER_ID &&
+      github.actor == github.repository_owner &&
+      github.actor_id == github.repository_owner_id &&
+      github.triggering_actor == github.actor &&
+      github.repository_id == vars.RELEASE_APPROVED_REPOSITORY_ID &&
+      github.sha == vars.RELEASE_APPROVED_SHA &&
+      github.sha == vars.RELEASE_QA_APPROVED_SHA &&
+      github.workflow_sha == vars.RELEASE_APPROVED_WORKFLOW_SHA &&
+      vars.RELEASE_SETTINGS_REVIEWED == 'true'
+    environment: owner-release
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify reviewed checkout before secret-bearing step
+        run: python3 tools/owner_signing.py guard
+      - name: Verify ephemeral signature and delete all output
+        if: ${{ success() && runner.debug != '1' }}
+        env:
+          RELEASE_BUNDLE: ${{ secrets.RELEASE_BUNDLE }}
+          RELEASE_TEAM: ${{ secrets.RELEASE_TEAM }}
+          RELEASE_PROFILE_NAME: ${{ secrets.RELEASE_PROFILE_NAME }}
+          RELEASE_PROFILE_UUID: ${{ secrets.RELEASE_PROFILE_UUID }}
+          RELEASE_PROFILE_SHA256: ${{ secrets.RELEASE_PROFILE_SHA256 }}
+          RELEASE_LEAF_SHA256: ${{ secrets.RELEASE_LEAF_SHA256 }}
+          RELEASE_PLATFORMS: ${{ secrets.RELEASE_PLATFORMS }}
+          RELEASE_VERSION: ${{ secrets.RELEASE_VERSION }}
+          RELEASE_BUILD: ${{ secrets.RELEASE_BUILD }}
+          RELEASE_P12_B64: ${{ secrets.RELEASE_P12_B64 }}
+          RELEASE_P12_PASSWORD: ${{ secrets.RELEASE_P12_PASSWORD }}
+          RELEASE_PROFILE_B64: ${{ secrets.RELEASE_PROFILE_B64 }}
+        run: python3 tools/owner_signing.py sign
