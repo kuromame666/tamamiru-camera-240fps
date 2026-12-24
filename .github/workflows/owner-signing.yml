@@ -62,6 +62,7 @@ jobs:
           python3 tools/owner_signing.py guard
           python3 tests/test_public.py
           python3 tests/test_owner_signing.py
+          python3 tests/test_xcode_help_probe.py
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
   sign:
@@ -106,57 +107,7 @@ jobs:
           printf '%s\n' INTEL_XCODE_IOS_SDK_26_PLUS_CONFIRMED
       - name: Confirm nonsecret export capability before credentials
         run: |
-          python3 - <<'PYPROBE'
-          """Nonsecret Xcode help inspection. Does not archive, export or authenticate."""
-          import re,subprocess,sys
-          FLAGS=("exportArchive","exportOptionsPlist","archivePath","exportPath","authenticationKeyPath","authenticationKeyID","authenticationKeyIssuerID","allowProvisioningUpdates")
-          KEYS={"method":"String","destination":"String","testFlightInternalTestingOnly":"Bool","manageAppVersionAndBuildNumber":"Bool","signingStyle":"String","teamID":"String","provisioningProfiles":"Dictionary","signingCertificate":"String"}
-          def inspect(version,sdk,helptext):
-              v=re.search(r"(?m)^Xcode (\d+)\.(\d+)(?:\.\d+)?\s*$",version)
-              supported=bool(v and int(v[1])>=26 and re.fullmatch(r"\d+(?:\.\d+)*",sdk.strip()) and int(sdk.split('.')[0])>=26)
-              # Key headings only: never infer support from an arbitrary mention.
-              heads=list(re.finditer(r"(?m)^\s*([A-Za-z][A-Za-z0-9]*)\s*:\s*([A-Za-z]+)\s*$",helptext))
-              blocks={}
-              for i,h in enumerate(heads):
-                  name=h[1]
-                  if name in blocks:blocks[name]=None;continue
-                  blocks[name]=(h[2],helptext[h.end():heads[i+1].start() if i+1<len(heads) else len(helptext)])
-              flags={f:bool(re.search(r"(?m)^\s*-"+re.escape(f)+r"(?:\s|$)",helptext)) for f in FLAGS}
-              keys={k:bool(blocks.get(k) and blocks[k][0]==typ) for k,typ in KEYS.items()}
-              def described(k,*words):
-                  x=blocks.get(k)
-                  return bool(x and all(re.search(r"(?i)(?<![\w-])"+re.escape(w)+r"(?![\w-])",x[1]) for w in words))
-              semantic={"destination_export_upload":described("destination","export","upload"),
-                  "app_store_connect_method":described("method","app-store-connect"),
-                  "manual_signing":described("signingStyle","manual"),
-                  "internal_only_description":described("testFlightInternalTestingOnly","internal")}
-              # Presence is not authorization to use this flag, nor evidence it is necessary.
-              flag_match=re.search(r"(?m)^\s*-allowProvisioningUpdates(?:\s|$)(.*?)(?=^\s*-[A-Za-z]|\Z)",helptext,re.S)
-              warns=bool(flag_match and re.search(r"(?i)\b(?:create|update|download)\b",flag_match[1]))
-              return {"xcode_sdk_26_plus":supported,"flags":flags,"keys":keys,"semantics":semantic,"provisioning_mutation_warning_seen":warns,
-                      "capability_syntax_confirmed":supported and all(flags.values()) and all(keys.values()) and all(semantic.values())}
-          def run():
-              try:
-                  def cap(args):
-                      p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,check=False)
-                      if p.returncode != 0:raise RuntimeError("nonzero command status")
-                      return (p.stdout+p.stderr).decode("utf-8","replace")
-                  version=cap(["xcodebuild","-version"])
-                  sdk=cap(["xcrun","--sdk","iphoneos","--show-sdk-version"]).strip()
-                  helptext=cap(["xcodebuild","-help"])
-                  r=inspect(version,sdk,helptext)
-                  # Static allowlisted names and boolean values only.
-                  for k in ("xcode_sdk_26_plus","provisioning_mutation_warning_seen"):
-                      print(k+"="+str(r[k]).lower())
-                  for k in ("flags","keys","semantics"):
-                      for field,value in r[k].items():print(k+"."+field+"="+str(value).lower())
-                  print("HELP_SYNTAX_PASS_NOT_UPLOAD_AUTHORIZATION" if r["capability_syntax_confirmed"] else "HELP_SYNTAX_UNCONFIRMED")
-                  return 0 if r["capability_syntax_confirmed"] else 2
-              except BaseException:
-                  print("HELP_SYNTAX_UNCONFIRMED")
-                  return 2
-          if __name__=="__main__":sys.exit(run())
-          PYPROBE
+          python3 tools/xcode_help_probe.py
       - name: Verify ephemeral signature and delete all output
         if: ${{ success() && runner.debug != '1' }}
         env:
