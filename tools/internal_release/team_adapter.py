@@ -178,7 +178,7 @@ def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,l
     def boundary(state):
         if diag is not None:diag.set_upload_boundary(state)
     mark("UPLOAD_BOUND_TOKEN");token,expected,fields=_bound(proposal,now());g=dict(fields)
-    need(g.get("_credential_mode")!="persistent")
+    need(g.get("_credential_mode") not in {"persistent","persistent-followup"})
     need((receipt_decoder is None or callable(receipt_decoder)) and callable(transport))
     from attempt_ledger import AttemptLedger
     need(type(ledger) is AttemptLedger)
