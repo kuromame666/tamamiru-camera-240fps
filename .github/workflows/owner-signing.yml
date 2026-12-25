@@ -1,9 +1,19 @@
-name: Owner-only signing validation (no upload)
+name: Owner-only release validation
 on:
   workflow_dispatch:
     inputs:
       authorize_signing_only:
         description: Authorize one local signature verification (IPA erased, no upload)
+        type: boolean
+        required: true
+        default: false
+      internal_upload:
+        description: Explicit separately approved one-shot internal upload
+        type: boolean
+        required: true
+        default: false
+      verify_only:
+        description: Nonsecret SDK and native release prerequisite proof only
         type: boolean
         required: true
         default: false
@@ -23,7 +33,7 @@ env:
 jobs:
   verify:
     if: >-
-      inputs.authorize_signing_only &&
+      ((inputs.verify_only && !inputs.authorize_signing_only && !inputs.internal_upload) || (!inputs.verify_only && inputs.authorize_signing_only != inputs.internal_upload)) &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       github.ref_protected == true &&
@@ -63,8 +73,14 @@ jobs:
           python3 tests/test_public.py
           python3 tests/test_owner_signing.py
           python3 tests/test_xcode_help_probe.py
+          python3 tests/test_internal_release.py
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
+      - name: Native metadata and manual export semantics (nonsecret)
+        if: ${{ inputs.verify_only || inputs.internal_upload }}
+        run: |
+          python3 tests/test_native_release.py
+          python3 -m tools.xcode_help_probe --manual
       - name: Synthetic container compatibility
         run: python3 tools/p12_probe.py
       - name: Nonsecret masking canary (review before signing)
@@ -85,7 +101,8 @@ jobs:
     needs: verify
     if: >-
       needs.verify.result == 'success' &&
-      inputs.authorize_signing_only &&
+      !inputs.verify_only &&
+      (inputs.authorize_signing_only != inputs.internal_upload) &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       github.ref_protected == true &&
@@ -125,7 +142,7 @@ jobs:
         run: |
           python3 tools/xcode_help_probe.py
       - name: Verify ephemeral signature and delete all output
-        if: ${{ success() && runner.debug != '1' }}
+        if: ${{ success() && inputs.authorize_signing_only && !inputs.internal_upload && runner.debug != '1' }}
         env:
           RELEASE_BUNDLE: ${{ secrets.RELEASE_BUNDLE }}
           RELEASE_TEAM: ${{ secrets.RELEASE_TEAM }}
@@ -140,3 +157,29 @@ jobs:
           RELEASE_P12_PASSWORD: ${{ secrets.RELEASE_P12_PASSWORD }}
           RELEASE_PROFILE_B64: ${{ secrets.RELEASE_PROFILE_B64 }}
         run: python3 tools/owner_signing.py sign
+      - name: Check exact approved run before upload secrets
+        if: ${{ inputs.internal_upload && !inputs.authorize_signing_only }}
+        env:
+          UPLOAD_MODE: internal-only-one-shot
+          UPLOAD_APPROVED_RUN_ID: ${{ vars.UPLOAD_APPROVED_RUN_ID }}
+        run: python3 tools/owner_signing.py upload_guard
+      - name: Explicit internal upload after local signature verification
+        if: ${{ success() && inputs.internal_upload && !inputs.authorize_signing_only && runner.debug != '1' }}
+        env:
+          UPLOAD_MODE: internal-only-one-shot
+          UPLOAD_APPROVED_RUN_ID: ${{ vars.UPLOAD_APPROVED_RUN_ID }}
+          UPLOAD_CONTRACT_B64: ${{ secrets.UPLOAD_CONTRACT_B64 }}
+          UPLOAD_API_KEY_B64: ${{ secrets.UPLOAD_API_KEY_B64 }}
+          RELEASE_BUNDLE: ${{ secrets.RELEASE_BUNDLE }}
+          RELEASE_TEAM: ${{ secrets.RELEASE_TEAM }}
+          RELEASE_PROFILE_NAME: ${{ secrets.RELEASE_PROFILE_NAME }}
+          RELEASE_PROFILE_UUID: ${{ secrets.RELEASE_PROFILE_UUID }}
+          RELEASE_PROFILE_SHA256: ${{ secrets.RELEASE_PROFILE_SHA256 }}
+          RELEASE_LEAF_SHA256: ${{ secrets.RELEASE_LEAF_SHA256 }}
+          RELEASE_PLATFORMS: ${{ secrets.RELEASE_PLATFORMS }}
+          RELEASE_VERSION: ${{ secrets.RELEASE_VERSION }}
+          RELEASE_BUILD: ${{ secrets.RELEASE_BUILD }}
+          RELEASE_P12_B64: ${{ secrets.RELEASE_P12_B64 }}
+          RELEASE_P12_PASSWORD: ${{ secrets.RELEASE_P12_PASSWORD }}
+          RELEASE_PROFILE_B64: ${{ secrets.RELEASE_PROFILE_B64 }}
+        run: python3 tools/owner_signing.py upload
