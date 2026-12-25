@@ -2,6 +2,25 @@
 import base64,datetime as dt,hashlib,json,os,pathlib,plistlib,re,secrets,shlex,signal,subprocess,sys,tempfile,time,uuid,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 class Gate(Exception):pass
+class Diagnostic:
+    STAGES=frozenset(("ENTRY","SOURCE_GUARD","SECRET_POLICY","PROFILE_B64","P12_B64","SDK_CHECK","PROFILE_CMS","PROFILE_VERIFY","KEYCHAIN_PREPARE","KEYCHAIN_CREATE","KEYCHAIN_UNLOCK","KEYCHAIN_SWITCH","P12_IMPORT","KEY_PARTITION","IDENTITY","PROFILE_INSTALL","ARCHIVE","EXPORT","IPA_CONTAINER","IPA_SIGNATURE","IPA_PROFILE","IPA_ENTITLEMENTS","IPA_LEAF","IPA_INFO","IPA_STRUCTURE","VERIFIED","CLEANUP","TEMP_PREPARE","TEMP_CLEANUP","COMPLETE"))
+    CLEAN=frozenset(("NOT_STARTED","NOT_REQUIRED","PENDING","COMPLETE","FAILED_OR_UNKNOWN"))
+    def __init__(self):
+        self.stage="ENTRY";self.start=time.monotonic()
+        self.keychain="NOT_STARTED";self.temp="NOT_STARTED"
+    def mark(self,stage):
+        need(stage in self.STAGES)
+        self.stage=stage;self.start=time.monotonic()
+    def emit(self):
+        # Fixed labels only. No exception, subprocess, path, identifiers or values.
+        elapsed=time.monotonic()-self.start
+        bucket="LT_5S" if elapsed<5 else "5_TO_29S" if elapsed<30 else "30S_PLUS"
+        stage=self.stage if self.stage in self.STAGES else "ENTRY"
+        keychain=self.keychain if self.keychain in self.CLEAN and self.keychain!="PENDING" else "FAILED_OR_UNKNOWN"
+        temp=self.temp if self.temp in self.CLEAN and self.temp!="PENDING" else "FAILED_OR_UNKNOWN"
+        print("OWNER_RELEASE_DIAGNOSTIC stage="+stage+" elapsed="+bucket+" keychain_cleanup="+keychain+" temp_cleanup="+temp,file=sys.stderr)
+def mark(diag,stage):
+    if diag is not None:diag.mark(stage)
 def need(condition):
     if not condition:raise Gate()
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -47,16 +66,20 @@ def policy(p):
     return p
 POLICY_FIELDS=("BUNDLE","TEAM","PROFILE_NAME","PROFILE_UUID","PROFILE_SHA256","LEAF_SHA256","PLATFORMS","VERSION","BUILD")
 SECRET_KEYS=tuple("RELEASE_"+name for name in POLICY_FIELDS)+("RELEASE_PROFILE_B64","RELEASE_P12_B64","RELEASE_P12_PASSWORD")
-def parse_secrets(inputs):
+def parse_secrets(inputs,diag=None):
+    mark(diag,"SECRET_POLICY")
     need(set(inputs)==set(SECRET_KEYS))
     need(all(isinstance(x,str) and bool(x) and "\n" not in x and "\r" not in x and "\x00" not in x for x in inputs.values()))
     p={name.lower():inputs["RELEASE_"+name] for name in POLICY_FIELDS}
     platforms={"ios":["iOS"],"ios-xros-visionos":["iOS","xrOS","visionOS"]}
     need(p["platforms"] in platforms);p["platforms"]=platforms[p["platforms"]]
     q=policy(p)
+    mark(diag,"PROFILE_B64")
     raw=base64.b64decode(inputs["RELEASE_PROFILE_B64"],validate=True)
+    need(raw and base64.b64encode(raw).decode()==inputs["RELEASE_PROFILE_B64"])
+    mark(diag,"P12_B64")
     p12=base64.b64decode(inputs["RELEASE_P12_B64"],validate=True)
-    need(raw and p12 and base64.b64encode(raw).decode()==inputs["RELEASE_PROFILE_B64"] and base64.b64encode(p12).decode()==inputs["RELEASE_P12_B64"])
+    need(p12 and base64.b64encode(p12).decode()==inputs["RELEASE_P12_B64"])
     return q,raw,p12,inputs["RELEASE_P12_PASSWORD"]
 def profile(raw,p,q,now=None):
     need(isinstance(raw,bytes) and sha(raw)==q["profile_sha256"])
@@ -115,12 +138,17 @@ def verify_zip(ipa):
         for i in z.infolist():
             p=pathlib.PurePosixPath(i.filename)
             need(not p.is_absolute() and ".." not in p.parts and "\\" not in i.filename and ((i.external_attr>>16)&0o170000)!=0o120000)
-def sign(r,q,raw,p12,password,w,home):
+def sign(r,q,raw,p12,password,w,home,diag=None):
+    mark(diag,"SDK_CHECK")
     version=r.call(["xcodebuild","-version"]).decode()
     sdk=r.call(["xcrun","--sdk","iphoneos","--show-sdk-version"]).decode().strip()
     need(re.search(r"^Xcode (\d+)\.",version,re.M) and int(re.search(r"^Xcode (\d+)\.",version,re.M)[1])>=26 and re.fullmatch(r"\d+(\.\d+)*",sdk) and int(sdk.split(".")[0])>=26)
     need(b"testFlightInternalTestingOnly" in r.call(["xcodebuild","-help"]))
-    leaf=profile(raw,decode(r,raw,w,"installed-snapshot.mobileprovision"),q)
+    mark(diag,"PROFILE_CMS")
+    decoded_profile=decode(r,raw,w,"installed-snapshot.mobileprovision")
+    mark(diag,"PROFILE_VERIFY")
+    leaf=profile(raw,decoded_profile,q)
+    mark(diag,"KEYCHAIN_PREPARE")
     original=shlex.split(r.call(["security","list-keychains","-d","user"]).decode())
     key=w/"temporary.keychain-db";key_password=secrets.token_urlsafe(32)
     pk=w/"distribution.p12";pk.write_bytes(p12)
@@ -129,30 +157,48 @@ def sign(r,q,raw,p12,password,w,home):
     installed=False;created=False;switched=False;cleanup_failed=False
     try:
         need(not target.exists() and not target.is_symlink())
+        mark(diag,"KEYCHAIN_CREATE")
         created=True;r.call(["security","create-keychain","-p",key_password,str(key)])
         r.call(["security","set-keychain-settings","-lut","3600",str(key)])
+        mark(diag,"KEYCHAIN_UNLOCK")
         r.call(["security","unlock-keychain","-p",key_password,str(key)])
+        mark(diag,"KEYCHAIN_SWITCH")
         switched=True;r.call(["security","list-keychains","-d","user","-s",str(key)])
+        mark(diag,"P12_IMPORT")
         r.call(["security","import",str(pk),"-k",str(key),"-P",password,"-T","/usr/bin/codesign","-T","/usr/bin/security"])
+        mark(diag,"KEY_PARTITION")
         r.call(["security","set-key-partition-list","-S","apple-tool:,apple:,codesign:","-s","-k",key_password,str(key)])
+        mark(diag,"IDENTITY")
         identity(r.call(["security","find-identity","-v","-p","codesigning",str(key)]).decode(),leaf)
+        mark(diag,"PROFILE_INSTALL")
         fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);installed=True
         with os.fdopen(fd,"wb") as out:out.write(raw)
+        mark(diag,"ARCHIVE")
         archive=w/"Capture.xcarchive";export=w/"export";options=w/"ExportOptions.plist";options.write_bytes(plistlib.dumps(export_options(q,leaf)))
         r.call(["xcodebuild","archive","-project","TamamiruCaptureTest.xcodeproj","-scheme","TamamiruCaptureTest","-configuration","Release","-sdk","iphoneos","-destination","generic/platform=iOS","-archivePath",str(archive),"-derivedDataPath",str(w/"Derived"),"CODE_SIGNING_ALLOWED=YES","CODE_SIGNING_REQUIRED=YES","CODE_SIGN_STYLE=Manual","DEVELOPMENT_TEAM="+q["team"],"PRODUCT_BUNDLE_IDENTIFIER="+q["bundle"],"CODE_SIGN_IDENTITY="+leaf,"PROVISIONING_PROFILE_SPECIFIER="+q["profile_uuid"]])
+        mark(diag,"EXPORT")
         r.call(["xcodebuild","-exportArchive","-archivePath",str(archive),"-exportPath",str(export),"-exportOptionsPlist",str(options)])
+        mark(diag,"IPA_CONTAINER")
         ipas=list(export.glob("*.ipa"));need(len(ipas)==1 and ipas[0].stat().st_size>0);ipa=ipas[0]
         verify_zip(ipa);r.call(["ditto","-x","-k",str(ipa),str(w/"extracted")])
         apps=list((w/"extracted/Payload").glob("*.app"));need(len(apps)==1 and apps[0].name=="TamamiruCaptureTest.app");app=apps[0]
+        mark(diag,"IPA_SIGNATURE")
         r.call(["codesign","--verify","--deep","--strict",str(app)])
+        mark(diag,"IPA_PROFILE")
         embedded=(app/"embedded.mobileprovision").read_bytes();need(profile(embedded,decode(r,embedded,w,"embedded-snapshot.mobileprovision"),q)==leaf)
+        mark(diag,"IPA_ENTITLEMENTS")
         signed_entitlements(plistlib.loads(r.call(["codesign","-d","--entitlements","-","--xml",str(app)])),q)
+        mark(diag,"IPA_LEAF")
         r.call(["codesign","-d","--extract-certificates="+str(w/"leaf-"),str(app)])
         need(sha((w/"leaf-0").read_bytes())==q["leaf_sha256"])
+        mark(diag,"IPA_INFO")
         signed_info(read(app/"Info.plist"),q)
+        mark(diag,"IPA_STRUCTURE")
         need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy") and not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
+        mark(diag,"VERIFIED")
         # No upload, artifact, public receipt, or private output copying. Temporary directory owns the IPA.
     finally:
+        if diag is not None:diag.keychain="PENDING" if installed or switched or created else "NOT_REQUIRED"
         if installed:
             try:target.unlink()
             except OSError:cleanup_failed=True
@@ -160,24 +206,42 @@ def sign(r,q,raw,p12,password,w,home):
             if condition:
                 try:r.call(cmd,cleanup=True)
                 except Exception:cleanup_failed=True
+        if diag is not None and diag.keychain=="PENDING":
+            diag.keychain="FAILED_OR_UNKNOWN" if cleanup_failed else "COMPLETE"
+        if cleanup_failed and diag is not None and diag.stage=="VERIFIED":diag.mark("CLEANUP")
         need(not cleanup_failed)
 def main():
     os.umask(0o077);sys.dont_write_bytecode=True
+    diag=Diagnostic()
     try:
         need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign"})
         signing=sys.argv[1]=="sign"
         inputs={k:os.environ.pop(k,None) for k in SECRET_KEYS}
         need(os.environ.pop("RELEASE_POLICY_JSON",None) is None)
-        source_gate()
+        diag.mark("SOURCE_GUARD");source_gate()
         if not signing:print("OWNER_SOURCE_GATE_PASS");return 0
         guard(os.environ)
-        q,raw,p12,password=parse_secrets(inputs)
+        q,raw,p12,password=parse_secrets(inputs,diag)
         def interrupt(*_):raise Gate()
         signal.signal(signal.SIGTERM,interrupt);signal.signal(signal.SIGINT,interrupt)
-        with tempfile.TemporaryDirectory(prefix="camera-release-") as tmp:
-            sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home())
+        failed=False
+        diag.temp="PENDING";diag.mark("TEMP_PREPARE")
+        entered=False
+        try:
+            with tempfile.TemporaryDirectory(prefix="camera-release-") as tmp:
+                entered=True
+                try:sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home(),diag)
+                except BaseException:failed=True
+            diag.temp="COMPLETE"
+        except BaseException:
+            diag.temp="FAILED_OR_UNKNOWN"
+            if entered and not failed:diag.mark("TEMP_CLEANUP")
+            raise Gate() from None
+        need(not failed)
+        diag.mark("COMPLETE");diag.emit()
         print("SIGNED_LOCAL_CHECK_PASS_NO_UPLOAD_NO_ARTIFACT");return 0
     except BaseException:
         # No exception details or subprocess output: logs are public.
+        diag.emit()
         print("OWNER_RELEASE_GATE_REJECTED",file=sys.stderr);return 2
 if __name__=="__main__":sys.exit(main())
