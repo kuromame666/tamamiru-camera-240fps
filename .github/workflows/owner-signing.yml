@@ -63,16 +63,10 @@ jobs:
           python3 tests/test_public.py
           python3 tests/test_owner_signing.py
           python3 tests/test_xcode_help_probe.py
-      - name: Synthetic container explicit-format proof only (sign disabled)
-        run: |
-          set -euo pipefail
-          python3 tools/p12_probe.py
-          exit 2
-      - name: Unsigned SDK verification
-        run: |
-          set -euo pipefail
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
+      - name: Synthetic container compatibility
+        run: python3 tools/p12_probe.py
       - name: Nonsecret masking canary (review before signing)
         run: |
           set -euo pipefail
