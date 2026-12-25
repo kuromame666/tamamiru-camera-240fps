@@ -101,19 +101,28 @@ def inspect(version,sdk,helptext):
             "capability_syntax_confirmed":supported and all(flags.values()) and all(keys.values()) and all(semantic.values())}
 
 def manual_help_verified(helptext):
-    matches=list(re.finditer(r"(?m)^[ \t]*-allowProvisioningUpdates(?:[ \t]|$)",helptext))
-    if len(matches)!=1:return False
-    tail=helptext[matches[0].end():]
-    end=re.search(r"(?m)^[ \t]*-[A-Za-z]",tail)
-    if end is None:return False
-    body=" ".join(tail[:end.start()].split())
-    # Explicit Apple help description; no inference from the general mutation warning.
-    # An unknown/changed paragraph is unconfirmed, not permission to add the flag.
-    pattern=(r"Allow xcodebuild to communicate with the Apple Developer website\. "
-      r"For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates\. "
-      r"For manually signed targets, xcodebuild will download missing or updated provisioning profiles\. "
-      r"Requires a developer account to have been added in Xcode.s Accounts preference pane or an App Store Connect authentication key to be supplied with the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters\.")
-    return re.fullmatch(pattern,body,re.I) is not None
+    # Only known observed prose is accepted. Exact headings for all three
+    # credential options are required; path option explicitly ties all three.
+    # This is syntax/semantics evidence, NOT proof no-allow authentication works.
+    text=helptext.replace("\r\n","\n").replace("’","'").replace("‘","'")
+    if "\r" in text:return False
+    heads=list(re.finditer(r"(?m)^[ \t]*-([A-Za-z][A-Za-z0-9]*)(?=[ \t\n]|$)",text))
+    def block(flag):
+        found=[(i,h) for i,h in enumerate(heads) if h[1]==flag]
+        if len(found)!=1:return None
+        i,h=found[0]
+        if i+1==len(heads):return None
+        return " ".join(text[h.end():heads[i+1].start()].split())
+    for name in ("authenticationKeyPath","authenticationKeyID","authenticationKeyIssuerID"):
+        if sum(h[1]==name for h in heads)!=1:return False
+    allow=("Allow xcodebuild to communicate with the Apple Developer website. "
+        "For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates. "
+        "For manually signed targets, xcodebuild will download missing or updated provisioning profiles. "
+        "Requires a developer account to have been added in Xcode's Accounts settings or an App Store Connect authentication key to be specified via the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters.")
+    auth=("specifies the path to an authentication key issued by App Store Connect. "
+        "If specified, xcodebuild will authenticate with the Apple Developer website using this credential. "
+        "The -authenticationKeyID and -authenticationKeyIssuerID parameters are required.")
+    return block("allowProvisioningUpdates")==allow and block("authenticationKeyPath")==auth
 
 def run(require_manual=False):
     try:
