@@ -65,6 +65,8 @@ jobs:
           python3 tests/test_xcode_help_probe.py
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
+      - name: Synthetic container compatibility
+        run: python3 tools/p12_probe.py
       - name: Nonsecret masking canary (review before signing)
         run: |
           set -euo pipefail
