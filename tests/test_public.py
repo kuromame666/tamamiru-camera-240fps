@@ -1,3 +1,4 @@
+import sys
 import ctypes as C,subprocess,tempfile,bisect,random,time,plistlib,importlib.util
 from pathlib import Path
 from fractions import Fraction
@@ -24,7 +25,7 @@ def reference(p):
  return len(p),bad[-1],sum(d>=4750 for d in gaps),longest,len(wins),(len(p)-1)*600000/(p[-1]-p[0]),wins[0] if wins else None
 with tempfile.TemporaryDirectory() as td:
  so=Path(td)/'core.so'
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-O2','-fPIC','-dynamiclib' if __import__('sys').platform=='darwin' else '-shared',str(R/'CaptureTest/Core/TM44Cadence.c'),str(R/'CaptureTest/Core/CaptureWindow.c'),'-o',str(so)],check=True)
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-O2','-fPIC','-dynamiclib' if sys.platform=='darwin' else '-shared',str(R/'CaptureTest/Core/TM44Cadence.c'),str(R/'CaptureTest/Core/CaptureWindow.c'),'-o',str(so)],check=True)
  L=C.CDLL(str(so))
  L.tm44_cadence_metrics.argtypes=[C.POINTER(C.c_int64),C.c_int,C.POINTER(Metrics)];L.tm44_cadence_metrics.restype=C.c_int
  L.tm_capture_first_window.argtypes=[C.POINTER(C.c_int64),C.c_int,C.POINTER(Win)];L.tm_capture_first_window.restype=C.c_int
@@ -96,3 +97,7 @@ for k,val in [("CFBundleIdentifier","other"),("CFBundleDisplayName","other"),("D
     except AssertionError:ck("unsigned metadata negative",True)
     else:raise AssertionError(k)
 print(f"SYNTHETIC_TESTS_PASS {sum(counts.values())} checks {time.perf_counter()-start:.6f}s; C + synthetic models/static; no real camera or SDK execution by test itself")
+
+# Independent offline review before the existing SDK/signing stages.
+subprocess.run([sys.executable, '-B', str(P/'rights_gate_test.py')], check=True)
+subprocess.run([sys.executable, '-B', str(P/'rights_gate.py')], check=True)

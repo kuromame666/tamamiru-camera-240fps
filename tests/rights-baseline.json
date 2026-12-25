@@ -1,0 +1,283 @@
+{
+  "actions": [
+    "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+  ],
+  "apple_imports_or_review": [
+    "AVFoundation",
+    "AVKit",
+    "Combine",
+    "CryptoKit",
+    "Darwin",
+    "Foundation",
+    "SwiftUI",
+    "UIKit"
+  ],
+  "build_pins": [
+    "cffi==2.0.0",
+    "cryptography==51.0.0",
+    "pycparser==2.23"
+  ],
+  "files": {
+    ".github/workflows/followup-signing.yml": [
+      "repository",
+      "8d78c7e87a2ffbaa372764a30ecbb6421e8effe18069a97bf1725b87e78deec4"
+    ],
+    ".github/workflows/owner-signing.yml": [
+      "repository",
+      "ab037441cccf68e6465113b9219249ef2a5c6d196b99c8328fa0c380e969d87e"
+    ],
+    ".github/workflows/reservation-diagnostic.yml": [
+      "repository",
+      "a7fb6e72dac7421406c3a8e9d1a896ac222644fd66aed09186e6488187c4c604"
+    ],
+    ".github/workflows/reservation-probe.yml": [
+      "repository",
+      "4a6f67a3bff927c538479ed529292d170712984518e2a21ed60643663f704eb3"
+    ],
+    ".github/workflows/unsigned.yml": [
+      "repository",
+      "94da50e8c7329adf06406b79872a23e841246b53ce7ad550a1fda4c9a0af292f"
+    ],
+    ".github/workflows/xcode-help-paragraph.yml": [
+      "repository",
+      "447cb2967d0da8120b1dbb0c69586a90cbe40eaa7af60fc59aa1986590d1a950"
+    ],
+    ".gitignore": [
+      "repository",
+      "6eb6477477fc37a639f93dd60326f3593d76f8cb483b8358ea2627a75cd92778"
+    ],
+    "CaptureTest/Assets.xcassets/AppIcon.appiconset/AppIcon.png": [
+      "app",
+      "6f027f3c79bba955db5b0f19c414145596b479fd9c41e4576f29487e8f233cb8"
+    ],
+    "CaptureTest/Assets.xcassets/AppIcon.appiconset/Contents.json": [
+      "app",
+      "6ad2c5c3bbcf972c7f02d217d6afcac3f24a10e30510c7e2d06c582371ed9d22"
+    ],
+    "CaptureTest/Assets.xcassets/Contents.json": [
+      "app",
+      "10e3b5dc202f1cd9fad1f688c8fc9fe9e9669bf3f8295e67d216b10fd99b6f49"
+    ],
+    "CaptureTest/Bridge.h": [
+      "app",
+      "aa5cc6c65ab9a7d7c91f26bd4806553c7e9afd6d46d201f6e307e37043656b75"
+    ],
+    "CaptureTest/CaptureController.swift": [
+      "app",
+      "a85b8de74485fbca5213f76d7ddd19c3edbd8e3f9431fd69851294c4c0d7c3ee"
+    ],
+    "CaptureTest/CaptureDiagnostics.swift": [
+      "app",
+      "27ef0c28fe956d1e428820609aba33718b0b8a87f3f09924a382cace7d6a4ce5"
+    ],
+    "CaptureTest/CaptureTestApp.swift": [
+      "app",
+      "f938d521e69f6c7f035f7e462db858d90caf42522af3525cd2afbf7260c9d02a"
+    ],
+    "CaptureTest/Core/CaptureWindow.c": [
+      "app",
+      "1b72d1911f589169d6a9fcd56303568d80a49e44e6380199383b8ff0a378f5a3"
+    ],
+    "CaptureTest/Core/CaptureWindow.h": [
+      "app",
+      "59e2d0fc3f34f21f26c24aaa092fc4311ae91057bdeda80c0d6aa6e1914f13c0"
+    ],
+    "CaptureTest/Core/TM44Cadence.c": [
+      "app",
+      "3858ee26b24dacb5105c931a23898a5fd02044ac88df1d82b75c968da02618bf"
+    ],
+    "CaptureTest/Core/TM44Cadence.h": [
+      "app",
+      "3123a0376ad0da2ce1b8661027db8a481874bcae74554b808df24ac8cbc772fd"
+    ],
+    "CaptureTest/Info.plist": [
+      "app",
+      "9d1b45f4536b0db870c5e63d602d2981731a2a6a0cff10dfbe0f30aedff8edef"
+    ],
+    "CaptureTest/PrivacyInfo.xcprivacy": [
+      "app",
+      "26680bfa7880477115673d28fb68cc2c5bfc77f25c0402412d3f81204c24be86"
+    ],
+    "README.md": [
+      "repository",
+      "1e0de53c70d3df40ab2ed1bb5dd3acb29dbc1f75845804564abf3b948380ca74"
+    ],
+    "TamamiruCaptureTest.xcodeproj/project.pbxproj": [
+      "app",
+      "e1f17a7b7eb3bb012903c5beb214de979d34f6c32126d7cf17980a0843584cf2"
+    ],
+    "TamamiruCaptureTest.xcodeproj/xcshareddata/xcschemes/TamamiruCaptureTest.xcscheme": [
+      "app",
+      "d1a121eb12a379cda5f803ac7419a315291ad3b452a98cfdfa3a3f042f31c7d8"
+    ],
+    "tests/native_gallery_probe.swift": [
+      "repository",
+      "7f809cee7de1c991dbbe320942cdca39e9af5b10ea1f118a6458a9ac66a89a68"
+    ],
+    "tests/test_build2_release.py": [
+      "repository",
+      "310f3e76eecdd108b1524d12d763ab67fc8b6148c9f60270d6948fc2f6097d8d"
+    ],
+    "tests/test_followup_release.py": [
+      "repository",
+      "5810967e2a26635ce3c60440c09f3475fb12380894cf807b72d0db4377d9d96a"
+    ],
+    "tests/test_gallery.py": [
+      "repository",
+      "d9d39d0700ea5b1f2ea0d23521746a51beef352a68be48c8e0a0fa20e6667607"
+    ],
+    "tests/test_gallery_fd.py": [
+      "repository",
+      "beed65a7e4f0e7ea60e87b584d7b94d0f17559e2b10e4addc60c049b6bda3a47"
+    ],
+    "tests/test_gallery_stage1.py": [
+      "repository",
+      "ad8001bdb07ab9cd0f23506697490d0f1dcc4d7cae2b8be7c9f8dff6ef81cbe7"
+    ],
+    "tests/test_internal_release.py": [
+      "repository",
+      "0cc4d3b04999d2c8cc0ee9c6d84a0214f270cbf00656bc71e7be5e9c1e328668"
+    ],
+    "tests/test_manual_help_diagnostic.py": [
+      "repository",
+      "346d78a684ab5a62c2732b6c071617850a786615e83c8a5cdb784749714f85b3"
+    ],
+    "tests/test_native_release.py": [
+      "repository",
+      "c366df9ad698ab9fa8be8000400cc05ac3566879d614eb9101f557f3f5f91661"
+    ],
+    "tests/test_owner_signing.py": [
+      "repository",
+      "dec4dcdab970f2dea1115256c35a9872ad1fee2a85b0263cd606b43ea0135e3c"
+    ],
+    "tests/test_persistent_release.py": [
+      "repository",
+      "f7bc6c1a516ca3215c427bb2453476997122647a21902254c6e81687c4a40f2c"
+    ],
+    "tests/test_public.py": [
+      "repository",
+      "1f1334292e7cc53046ff117184b05f95250e75920ed05e2cb93eefb22df10f32"
+    ],
+    "tests/test_reservation_probe.py": [
+      "repository",
+      "2a1105c3c12a4274005947243ad7204f92a53fe7cc3366c47de11b2f3fd6c094"
+    ],
+    "tests/test_upload_diagnostic.py": [
+      "repository",
+      "f7f084f4e09f5d74526f3fe35db8da042319cc50360be2a0f609d94f9dd9ba47"
+    ],
+    "tests/test_xcode_help_probe.py": [
+      "repository",
+      "716447a1fa43816068c37eb8e430830a18b22bb704b592ea7b7cc3d57167100e"
+    ],
+    "tools/build2_reserve_entry.py": [
+      "repository",
+      "93e5c42bae85054d2ace60599d648e62bc024d7b666678bb27f0fd8254caf95d"
+    ],
+    "tools/build_unsigned.py": [
+      "repository",
+      "ae1bfc35c6e5783377a28d3c07348816ed0ec11ecb86c9b68ac0840766bc5b93"
+    ],
+    "tools/followup_release_entry.py": [
+      "repository",
+      "46f55337e96b5b9156d23c31cb71ace73347024b85bb7cf584c376047daab65f"
+    ],
+    "tools/internal_release/archive_gate.py": [
+      "repository",
+      "958bc4be5f2649a2b17ba21c62ea42bda97c5de223370b97876c724adb642fb4"
+    ],
+    "tools/internal_release/asc_diagnostic.py": [
+      "repository",
+      "2db3fe6fc14adfede263bd6b266d8d0e66a906015f952600dc0781db6bd02749"
+    ],
+    "tools/internal_release/attempt_ledger.py": [
+      "repository",
+      "743622e05633404c498544ee11d5526ca174e2da0b1139b453384b045728001e"
+    ],
+    "tools/internal_release/build2_live.py": [
+      "repository",
+      "721d2454640076c80201561e8c64cbf2b1ad72488d1edfe77c25043c621207b0"
+    ],
+    "tools/internal_release/build2_release.py": [
+      "repository",
+      "3af128c5bdbcc7ccfff980ac6e90b4866710181fe034f3868cf8061b41f87a14"
+    ],
+    "tools/internal_release/direct_upload.py": [
+      "repository",
+      "f8ec52d18d3469b4e2fc7ca200af6ef856ad215d8b5cb08d41858c99e7d7f7a2"
+    ],
+    "tools/internal_release/followup_release.py": [
+      "repository",
+      "676aefe81da76f56b89c6270acacb48de3a5034677cba27f60639a292648e6c0"
+    ],
+    "tools/internal_release/followup_reservation.py": [
+      "repository",
+      "5241776104afb2b2712eaafa62c0cb74fa3f2306c6fd55353f438a4015e19213"
+    ],
+    "tools/internal_release/github_reservation.py": [
+      "repository",
+      "3a7e0260e90fb6181cb80ab165375a2e252ac8c6f5e189ec84e0ab1b8d131747"
+    ],
+    "tools/internal_release/operational.py": [
+      "repository",
+      "c763efac25a72dbbd0c8544d66bd2f34fcd4e2ed40830c55ac2e01f3315e0c75"
+    ],
+    "tools/internal_release/operator_mode.py": [
+      "repository",
+      "2fe81d3080311a96c694c4974516c223366d3793308eb1147691542d4d9040c9"
+    ],
+    "tools/internal_release/persistent.py": [
+      "repository",
+      "ccfd968d2067e717376b168b348191e70049b70949ba5f46f23f71597bd50527"
+    ],
+    "tools/internal_release/team_adapter.py": [
+      "repository",
+      "32796f13f40305c993bbbec83c453e18d947cb9560e625ecbd5e853048c82378"
+    ],
+    "tools/internal_release/upload_policy_model.py": [
+      "repository",
+      "2142a0909b094149434511ed3b631e743730d4655d7492f30d8db800e5ed8afb"
+    ],
+    "tools/manual_help_diagnostic.py": [
+      "repository",
+      "b48888ba9f11b47fb87d2068a9846e1a1cd4cade5e2ce119ec240e6ad6cdd2bd"
+    ],
+    "tools/owner_signing.py": [
+      "repository",
+      "a077cc3aa075b01ce58da54876759cdb557eeb3cba6093a0ad821d389a45fe7f"
+    ],
+    "tools/p12_probe.py": [
+      "repository",
+      "939a4b5f2a43817fec043ffe75bd8271a96ff6737b3ee294431359457168ff0d"
+    ],
+    "tools/probe_keychain.c": [
+      "repository",
+      "008037b8f3cb82fed5e5899a5f256b7f1dd574ffee0f5559e07ea92815cf0f9f"
+    ],
+    "tools/requirements-asc-diagnostic.txt": [
+      "repository",
+      "3cf7d7708fca437eb8306a55227f58113801145e2e6a07b02c7c39500b1971dc"
+    ],
+    "tools/reservation_diagnostic_entry.py": [
+      "repository",
+      "6bee6177f5a5bf9016c1e4245364340424a84c0b61fa09c6406be728f93b0b28"
+    ],
+    "tools/reservation_probe_entry.py": [
+      "repository",
+      "ac9890376dd4355482b6817d6403f1b8174e9100327ef69e0511f171bca3f56a"
+    ],
+    "tools/run_legacy_release_tests.py": [
+      "repository",
+      "ca32790841bc0289ccd6af9b39ba441ee922d0305e9008749eb7dfa55b39b169"
+    ],
+    "tools/verify_unsigned.py": [
+      "repository",
+      "4a4dd6239e9a0ea5cc0fca23bc5bbd0d7e2ecb8b71c186824edc8ebd14b099e1"
+    ],
+    "tools/xcode_help_probe.py": [
+      "repository",
+      "63dc5d459aeb02f7f154936153737b517df4e01f9c4c44b473f1e3e889cf7389"
+    ]
+  },
+  "notice_locations": []
+}
