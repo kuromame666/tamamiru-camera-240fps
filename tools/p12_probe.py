@@ -108,19 +108,26 @@ def main():
             print("CONTAINER_PARSER_CONTROLS_PASS")
             results=[]
             for label,data,explicit,wrong in (
-                ("PY_CONTROL",py_low,False,False),
-                ("CLI_CONTROL",cli,False,False),
-                ("PY_EXPLICIT",py_low,True,False),
-                ("PY_HIGH",py_high,False,False),
-                ("CLI_WRONG",cli,False,True),
+                ("PY_LOW_EXPLICIT",py_low,True,False),
+                ("PY_HIGH_AUTO",py_high,False,False),
+                ("PY_HIGH_EXPLICIT",py_high,True,False),
+                ("CLI_AUTO",cli,False,False),
+                ("CLI_EXPLICIT",cli,True,False),
+                ("PY_HIGH_WRONG_EXPLICIT",py_high,True,True),
             ):
                 w=root/label;w.mkdir()
                 v=check(r,w,2048,wrong,data=data,password=password,explicit=explicit)
                 g.need(v in set(g.IMPORT_CLASSES.values())|{"IMPORT_PASS","UNKNOWN","UNAVAILABLE"})
                 results.append((label,v))
         for label,v in results:print("CONTAINER_PROBE_"+label+"="+v)
-        g.need(all(v=="IMPORT_PASS" for _,v in results[:4]) and results[4][1] in {"MAC_FAILURE","AUTH_FAILURE"})
-        print("CONTAINER_PROBE_PASS");return 0
+        # Proof-only run: owner-signing must never execute even if the
+        # exact high-KDF explicit import and negative control pass.
+        status=dict(results)
+        g.need(all(status[k]=="IMPORT_PASS" for k in ("PY_LOW_EXPLICIT","PY_HIGH_EXPLICIT","CLI_EXPLICIT"))
+            and all(status[k] not in {"UNKNOWN","UNAVAILABLE"} for k in ("PY_HIGH_AUTO","CLI_AUTO"))
+            and status["PY_HIGH_WRONG_EXPLICIT"] in {"MAC_FAILURE","AUTH_FAILURE"})
+        print("CONTAINER_EXPLICIT_PROOF_PASS_SIGN_DISABLED")
+        return 2
     except BaseException:
-        print("CONTAINER_PROBE_UNCONFIRMED");return 2
+        print("CONTAINER_EXPLICIT_PROOF_UNCONFIRMED_SIGN_DISABLED");return 2
 if __name__=="__main__":sys.exit(main())
