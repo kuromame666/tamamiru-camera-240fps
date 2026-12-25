@@ -84,10 +84,14 @@ for mode in ("sign","upload","upload_guard"):
   if mode=="upload_guard":ck(result==0)
 print(f"CLI_MODE_PC_PASS {count-before} checks")
 from xcode_help_probe import manual_help_verified
-phrase="Allow xcodebuild to communicate with the Apple Developer website. For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates. For manually signed targets, xcodebuild will download missing or updated provisioning profiles. Requires a developer account to have been added in Xcode's Accounts preference pane or an App Store Connect authentication key to be supplied with the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters."
-helptext="  -allowProvisioningUpdates  "+phrase+"\n  -anotherOption  example"
+phrase="Allow xcodebuild to communicate with the Apple Developer website. For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates. For manually signed targets, xcodebuild will download missing or updated provisioning profiles. Requires a developer account to have been added in Xcode's Accounts settings or an App Store Connect authentication key to be specified via the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters."
+auth="specifies the path to an authentication key issued by App Store Connect. If specified, xcodebuild will authenticate with the Apple Developer website using this credential. The -authenticationKeyID and -authenticationKeyIssuerID parameters are required."
+helptext="  -allowProvisioningUpdates  "+phrase+"\n  -authenticationKeyPath  "+auth+"\n  -authenticationKeyID  synthetic heading\n  -authenticationKeyIssuerID  synthetic heading\n  -anotherOption  example"
 ck(manual_help_verified(helptext))
-for changed in (helptext.replace("download missing or updated provisioning profiles","create certificates"),helptext.replace("-authenticationKeyIssuerID","-unknown"),helptext.replace("parameters.","parameters. Other mutation permitted."),helptext+"\n"+helptext):
+ck(manual_help_verified(helptext.replace("Xcode's","Xcode’s")))
+# Historical pre-Mac assumption is NOT the observed literal. Keep it as a rejection.
+old=helptext.replace("Accounts settings","Accounts preference pane").replace("to be specified via the","to be supplied with the")
+for changed in (old,helptext.replace("download missing or updated provisioning profiles","create certificates"),helptext.replace("create and update profiles","download profiles"),helptext.replace("-authenticationKeyIssuerID parameters are required","-authenticationKeyIssuerID parameters are optional"),helptext.replace("-authenticationKeyIssuerID  synthetic heading","-unknown  synthetic heading"),helptext.replace("parameters.","parameters. Other mutation permitted."),helptext+"\n"+helptext,helptext.replace("App Store Connect. If specified","a different service. If specified"),helptext.replace("authenticat"+"e with the Apple Developer website","authenticat"+"e with another website"),helptext.replace("-authenticationKeyPath  "+auth,"-authenticationKeyPath  generic text")):
  ck(not manual_help_verified(changed))
 for age in (61,600,1199,1200,1201):
  fixed=int(time.time());cc=copy.deepcopy(c);cc["observed_at"]=fixed-age;cc["exception_expires_at"]=cc["observed_at"]+1200
