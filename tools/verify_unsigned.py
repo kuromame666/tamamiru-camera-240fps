@@ -7,7 +7,7 @@ def read(p):return plistlib.loads(p.read_bytes())
 def verify(info,privacy,expected):
     assert info.get("CFBundleDisplayName")=="たまみるカメラ"
     assert info.get("CFBundleIdentifier")=="org.example.tamamiru.camera"
-    assert info.get("CFBundleShortVersionString")=="0.1.0" and info.get("CFBundleVersion")=="1"
+    assert info.get("CFBundleShortVersionString")=="0.1.0" and info.get("CFBundleVersion")=="2"
     assert info.get("DTPlatformName")=="iphonesimulator"
     assert info.get("CFBundleSupportedPlatforms")==["iPhoneSimulator"]
     assert info.get("MinimumOSVersion")=="17.0"

@@ -323,14 +323,16 @@ def main():
     diag=Diagnostic()
     try:
         permanent_secret=os.environ.pop("ASC_RELEASE_CREDENTIAL_B64",None)
+        github_token=os.environ.pop("GITHUB_TOKEN",None)
         upload_inputs={k:os.environ.pop(k,None) for k in ("UPLOAD_CONTRACT_B64","UPLOAD_API_KEY_B64")}
         inputs={k:os.environ.pop(k,None) for k in SECRET_KEYS}
         need(os.environ.pop("RELEASE_POLICY_JSON",None) is None)
         # No production upload entrance exists pending durable cross-run ledger.
-        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign","persistent_guard","asc_diagnostic_only"})
-        need(permanent_secret is None or sys.argv[1]=="asc_diagnostic_only")
+        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign","persistent_guard","asc_diagnostic_only","build2_upload_guard","build2_upload"})
+        need(permanent_secret is None or sys.argv[1] in {"asc_diagnostic_only","build2_upload"})
+        need(github_token is None or sys.argv[1]=="build2_upload")
         need(all(v is None for v in upload_inputs.values()))
-        signing=sys.argv[1]=="sign"
+        build2=sys.argv[1]=="build2_upload";signing=sys.argv[1]=="sign" or build2
         persistent=sys.argv[1] in {"persistent_guard","asc_diagnostic_only"}
         diag.mark("SOURCE_GUARD");source_gate()
         if persistent:
@@ -341,10 +343,19 @@ def main():
             if sys.argv[1]=="asc_diagnostic_only":
                 result=diagnostic_only(os.environ,permanent_secret,diag=diag);diag.emit();return result
             need(permanent_secret is None)
+        if sys.argv[1] in {"build2_upload_guard","build2_upload"}:
+            sys.path.insert(0,str(ROOT/"tools/internal_release"))
+            from build2_live import guard as build2_guard
+            build2_guard(os.environ,int(time.time()))
+            if not build2:need(all(v is None for v in inputs.values()) and permanent_secret is None)
         if not signing:print("OWNER_SOURCE_GATE_PASS");return 0
         guard(os.environ)
         q,raw,p12,password=parse_secrets(inputs,diag)
         gate=None
+        if build2:
+            from build2_live import make_gate
+            from github_reservation import GitHub
+            gate=make_gate(os.environ,permanent_secret,q,GitHub(os.environ["GITHUB_REPOSITORY"],github_token,purpose="read"),diag=diag)
         def interrupt(*_):raise Gate()
         signal.signal(signal.SIGTERM,interrupt);signal.signal(signal.SIGINT,interrupt)
         failed=False
@@ -362,6 +373,7 @@ def main():
             raise Gate() from None
         need(not failed)
         diag.mark("COMPLETE");diag.emit()
+        if build2:return gate.emit()
         print("SIGNED_LOCAL_CHECK_PASS_NO_UPLOAD_NO_ARTIFACT");return 0
     except BaseException:
         # No exception details or subprocess output: logs are public.
@@ -370,5 +382,6 @@ def main():
         if len(sys.argv)==2 and sys.argv[1]=="upload":print("UPLOAD_UNCONFIRMED_REVOKE_KEY_NO_RETRY")
         if len(sys.argv)==2 and sys.argv[1]=="persistent_upload":print("UPLOAD_UNCONFIRMED_CLEAR_RUN_PIN_NO_RETRY")
         if len(sys.argv)==2 and sys.argv[1]=="asc_diagnostic_only":print("ASC_READ_ONLY_REJECTED_NO_UPLOAD_CLEAR_RUN_PIN")
+        if len(sys.argv)==2 and sys.argv[1]=="build2_upload":print("BUILD2_CONSUMED_NO_RETRY_RECEIPT_UI_REQUIRED")
         return 2
 if __name__=="__main__":sys.exit(main())

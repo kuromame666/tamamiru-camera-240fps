@@ -20,7 +20,7 @@ for key in ["GITHUB_REF_PROTECTED","GITHUB_RUN_ATTEMPT","APPROVED_OWNER_LOGIN_SH
 for key,value in [("GITHUB_EVENT_NAME","pull_request"),("GITHUB_EVENT_NAME","pull_request_target"),("GITHUB_EVENT_NAME","workflow_run"),("GITHUB_REF","refs/heads/fork"),("GITHUB_ACTOR","someone"),("GITHUB_TRIGGERING_ACTOR","someone"),("GITHUB_ACTOR_ID","99"),("GITHUB_REPOSITORY_ID","99"),("GITHUB_SHA","b"*40),("GITHUB_WORKFLOW_SHA","b"*40),("QA_APPROVED_SHA","b"*40),("SETTINGS_REVIEWED","false"),("RUNNER_DEBUG","1"),("ACTIONS_STEP_DEBUG","true")]:
     deny("owner reject "+key+" "+value,lambda key=key,value=value:g.guard(dict(env,**{key:value}),pin))
 deny("checkout mismatch",lambda:g.guard(env,"b"*40))
-der=b"synthetic public leaf";raw=b"synthetic CMS";q={"bundle":"org.example.synthetic.camera","team":"ABCDEFGHIJ","profile_name":"Synthetic profile","profile_uuid":"11111111-2222-3333-4444-555555555555","profile_sha256":g.sha(raw),"leaf_sha256":g.sha(der),"platforms":["iOS","xrOS","visionOS"],"version":"0.1.0","build":"1"}
+der=b"synthetic public leaf";raw=b"synthetic CMS";q={"bundle":"org.example.synthetic.camera","team":"ABCDEFGHIJ","profile_name":"Synthetic profile","profile_uuid":"11111111-2222-3333-4444-555555555555","profile_sha256":g.sha(raw),"leaf_sha256":g.sha(der),"platforms":["iOS","xrOS","visionOS"],"version":"0.1.0","build":"2"}
 q=g.policy(q);app_id=q["team"]+"."+q["bundle"]
 ent={"application-identifier":app_id,"com.apple.developer.team-identifier":q["team"],"get-task-allow":False,"beta-reports-active":True,"keychain-access-groups":[app_id]}
 inputs={"RELEASE_"+k.upper():v for k,v in q.items() if k!="platforms"}
@@ -44,7 +44,7 @@ for e in [profile_ent,dict(ent,**{"keychain-access-groups":[app_id,"com.apple.to
     deny("signed entitlement rejection",lambda e=e:g.signed_entitlements(e,q))
 opts=g.export_options(q,leaf);ck("strict local internal export",opts["destination"]=="export" and opts["testFlightInternalTestingOnly"] is True and opts["manageAppVersionAndBuildNumber"] is False and opts["signingCertificate"]==leaf)
 info={"CFBundleDisplayName":"たまみるカメラ","CFBundleIdentifier":q["bundle"],"CFBundleShortVersionString":q["version"],"CFBundleVersion":q["build"],"DTPlatformName":"iphoneos","CFBundleSupportedPlatforms":["iPhoneOS"],"MinimumOSVersion":"17.0","UIDeviceFamily":[1],"NSCameraUsageDescription":"synthetic"}
-for k,val in [("CFBundleDisplayName","other"),("CFBundleIdentifier","other"),("CFBundleVersion","2"),("DTPlatformName","iphonesimulator")]:deny("signed app info mismatch",lambda k=k,val=val:g.signed_info(dict(info,**{k:val}),q))
+for k,val in [("CFBundleDisplayName","other"),("CFBundleIdentifier","other"),("CFBundleVersion","1"),("DTPlatformName","iphonesimulator")]:deny("signed app info mismatch",lambda k=k,val=val:g.signed_info(dict(info,**{k:val}),q))
 # Fake command runner creates opaque synthetic files, exercises product orchestration and cleanup.
 def scenario(fault,archive_gate=None):
     with tempfile.TemporaryDirectory() as td:

@@ -19,7 +19,8 @@ def write_path(ref):
     need(ref==PROBE)
     return "/git/refs/"+ref[len("refs/"):]
 class GitHub:
-    def __init__(self,repo,token):
+    def __init__(self,repo,token,*,purpose="probe"):
+        need(purpose in {"probe","reservation","read"});self.purpose=purpose
         need(type(repo) is str and re.fullmatch("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo))
         need(type(token) is str and 0<len(token)<=4096 and "\n" not in token and "\r" not in token)
         self.base="https://api.github.com/repos/"+repo;self.token=token
@@ -27,9 +28,9 @@ class GitHub:
     def call(self,method,path,body=None):
         need(method in {"GET","POST","PATCH","DELETE"})
         need(path=="" or re.fullmatch("/rulesets/[1-9][0-9]*",path) or re.fullmatch("/git/commits/[0-9a-f]{40}",path) or path=="/git/refs" or path in {api_path(r) for r in (REF1,REF2,PROBE)} or path==write_path(PROBE))
-        if method=="POST":need(path=="/git/refs" and type(body) is dict and set(body)=={"ref","sha"} and body["ref"]==PROBE and HEX40.fullmatch(body["sha"]))
-        elif method=="PATCH":need(path==write_path(PROBE) and set(body)=={"sha","force"} and HEX40.fullmatch(body["sha"]) and body["force"] is True)
-        elif method=="DELETE":need(path==write_path(PROBE) and body is None)
+        if method=="POST":need(path=="/git/refs" and type(body) is dict and set(body)=={"ref","sha"} and body["ref"] in ({"refs/tags/camera-consumed-v0.1.0-b1",REF2} if self.purpose=="reservation" else {PROBE} if self.purpose=="probe" else set()) and HEX40.fullmatch(body["sha"]))
+        elif method=="PATCH":need(self.purpose=="probe" and path==write_path(PROBE) and set(body)=={"sha","force"} and HEX40.fullmatch(body["sha"]) and body["force"] is True)
+        elif method=="DELETE":need(self.purpose=="probe" and path==write_path(PROBE) and body is None)
         else:need(body is None)
         req=urllib.request.Request(self.base+path,method=method,data=None if body is None else json.dumps(body,separators=(",",":")).encode("ascii"),headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Authorization":"Bearer "+self.token,"Content-Type":"application/json"})
         try:
@@ -97,6 +98,65 @@ def proof_probe(backend,repo_id,rule,ui_digest,commit,other):
     status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,commit)
     need(policy_probe(backend.read_policy(rule),rule,ui_digest)==mode)
     return mode
+
+def get(env,k,pattern):
+    v=env.get(k);need(type(v) is str and re.fullmatch(pattern,v));return v
+def shared(env,backend,*,require_seed=True):
+    import owner_signing as sign
+    sign.guard(env)
+    need(env.get("RESERVATION_BUILD2_ENABLED")=="true")
+    need(get(env,"RESERVATION_BUILD2_COMMIT","[0-9a-f]{40}")==env["GITHUB_SHA"])
+    need(get(env,"RESERVATION_BUILD2_APPROVAL_SHA256","[0-9a-f]{64}"))
+    rule=int(get(env,"RESERVATION_RULESET_ID","[1-9][0-9]*"))
+    ui=get(env,"RESERVATION_POLICY_UI_SHA256","[0-9a-f]{64}")
+    probe=get(env,"RESERVATION_PROBE_COMMIT","[0-9a-f]{40}")
+    need(get(env,"RESERVATION_PROBE_EVIDENCE_SHA256","[0-9a-f]{64}"))
+    need(env.get("RESERVATION_PROBE_VERIFIED")=="true")
+    need(backend.repository_id()==env["GITHUB_REPOSITORY_ID"])
+    policy_probe(backend.read_policy(rule),rule,ui)
+    status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,probe)
+    seed=get(env,"RESERVATION_OLD_SEED_COMMIT","[0-9a-f]{40}")
+    if require_seed:
+        status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
+    return rule,ui,seed
+
+def actual_reserve(env,backend):
+    # Only a dedicated owner-dispatched, non-secret Linux job may call this.
+    rule,ui,seed=shared(env,backend,require_seed=False)
+    run=get(env,"GITHUB_RUN_ID","[1-9][0-9]*")
+    import owner_signing as sign
+    need(sign.read(sign.ROOT/"CaptureTest/Info.plist")["CFBundleVersion"]=="2")
+    commit=env["GITHUB_SHA"]
+    for sha in (seed,commit):
+        status,obj=backend.read_commit(sha);need(status==200 and type(obj) is dict and obj.get("sha")==sha)
+    # Old ambiguous build1 is permanently consumed, exact historical source pin.
+    # A missing seed alone may be created; an existing exact seed is accepted.
+    status,obj=backend.read_ref(REF1)
+    if status==404:
+        status,obj=backend.create_ref(REF1,seed);need(status==201);_ref(obj,REF1,seed)
+        status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
+    else:
+        need(status==200);_ref(obj,REF1,seed)
+    policy_probe(backend.read_policy(rule),rule,ui)
+    status,obj=backend.create_ref(REF2,commit);need(status==201);_ref(obj,REF2,commit)
+    status,obj=backend.read_ref(REF2);need(status==200);_ref(obj,REF2,commit)
+    policy_probe(backend.read_policy(rule),rule,ui)
+    return {"ref":REF2,"commit":commit,"run_id":run,"attempt":1,"reservation":"NEW_REF_CONFIRMED"}
+
+def reserve_main():
+    import owner_signing as sign
+    tok=os.environ.pop("GITHUB_TOKEN",None)
+    try:
+        sign.source_gate()
+        # No Apple or P12 material in this process.
+        need(not any(os.environ.get(k) for k in sign.SECRET_KEYS+("ASC_RELEASE_CREDENTIAL_B64",)))
+        r=actual_reserve(os.environ,GitHub(os.environ["GITHUB_REPOSITORY"],tok,purpose="reservation"))
+        # GitHub-owned output file, fixed keys and public values exclusively.
+        with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out:
+            for k,v in r.items():out.write(k+"="+str(v)+"\n")
+        print("BUILD2_RESERVATION_NEW_REF_CONFIRMED_NO_UPLOAD",flush=True);return 0
+    except BaseException:
+        print("BUILD2_RESERVATION_REJECTED_NO_RETRY",flush=True);return 2
 
 def main():
     # Optional nonsecret probe entry only. No real reservation CLI/send.

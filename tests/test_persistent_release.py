@@ -19,7 +19,7 @@ def deny(f):
  raise AssertionError("accepted")
 enc=lambda x:base64.b64encode(x).decode()
 now=1800000000;sha="a"*40
-e=dict(GITHUB_REPOSITORY_OWNER="owner",GITHUB_ACTOR="owner",GITHUB_TRIGGERING_ACTOR="owner",GITHUB_REPOSITORY_OWNER_ID="11",GITHUB_ACTOR_ID="11",APPROVED_OWNER_LOGIN_SHA256=s.sha(b"owner"),APPROVED_OWNER_ID_SHA256=s.sha(b"11"),APPROVED_REPOSITORY_ID="22",GITHUB_REPOSITORY_ID="22",APPROVED_SHA=sha,APPROVED_WORKFLOW_SHA=sha,QA_APPROVED_SHA=sha,GITHUB_SHA=sha,GITHUB_WORKFLOW_SHA=sha,GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_REF="refs/heads/main",GITHUB_REF_PROTECTED="true",GITHUB_RUN_ATTEMPT="1",SETTINGS_REVIEWED="true",GITHUB_RUN_ID="123",ASC_APPROVED_RUN_ID="123",ASC_RUN_MODE=p.MODE_DIAG,ASC_APPROVED_MODE=p.MODE_DIAG,ASC_APPROVED_COMMIT=sha,ASC_RUN_APPROVAL_SHA256="b"*64,ASC_EXCLUSIVE_OPERATION_REVIEWED="true",ASC_NO_REPIN_OR_RESEND="true",ASC_APPROVED_AT=str(now-1),ASC_APPROVED_UNTIL=str(now+300),ASC_APPROVED_VERSION="0.1.0",ASC_APPROVED_BUILD="1")
+e=dict(GITHUB_REPOSITORY_OWNER="owner",GITHUB_ACTOR="owner",GITHUB_TRIGGERING_ACTOR="owner",GITHUB_REPOSITORY_OWNER_ID="11",GITHUB_ACTOR_ID="11",APPROVED_OWNER_LOGIN_SHA256=s.sha(b"owner"),APPROVED_OWNER_ID_SHA256=s.sha(b"11"),APPROVED_REPOSITORY_ID="22",GITHUB_REPOSITORY_ID="22",APPROVED_SHA=sha,APPROVED_WORKFLOW_SHA=sha,QA_APPROVED_SHA=sha,GITHUB_SHA=sha,GITHUB_WORKFLOW_SHA=sha,GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_REF="refs/heads/main",GITHUB_REF_PROTECTED="true",GITHUB_RUN_ATTEMPT="1",SETTINGS_REVIEWED="true",GITHUB_RUN_ID="123",ASC_APPROVED_RUN_ID="123",ASC_RUN_MODE=p.MODE_DIAG,ASC_APPROVED_MODE=p.MODE_DIAG,ASC_APPROVED_COMMIT=sha,ASC_RUN_APPROVAL_SHA256="b"*64,ASC_EXCLUSIVE_OPERATION_REVIEWED="true",ASC_NO_REPIN_OR_RESEND="true",ASC_APPROVED_AT=str(now-1),ASC_APPROVED_UNTIL=str(now+300),ASC_APPROVED_VERSION="0.1.0",ASC_APPROVED_BUILD="2")
 key=ec.generate_private_key(ec.SECP256R1());pem=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())
 pub=key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
 binding=dict(schema="asc-persistent-v1",role="Developer",scope="team-wide-approved-repository-target-only",key_id="ABCDEFGHIJ",issuer="11111111-2222-3333-4444-555555555555",public_key_sha256=hashlib.sha256(pub).hexdigest(),key_b64=enc(pem),binding_reviewed_at=now-10,binding_review_until=now+10000,static_approval_sha256="c"*64,target=dict(repository_id="22",app_id="111",bundle="org.example.synthetic.camera",group_id="group",owner_tester_id="tester",first_release_only=True))
@@ -40,7 +40,7 @@ for run in ("123","124"):
  with patch("subprocess.Popen",side_effect=AssertionError("subprocess forbidden")),contextlib.redirect_stdout(io.StringIO()) as out:
   ck(p.diagnostic_only(ee,secret(),lambda:now,transport)==0)
  ck(len(calls)==6 and set(calls)==set(data) and out.getvalue().endswith("ASC_READ_ONLY_PREFLIGHT_PASS_NO_UPLOAD\n"))
-for k,v in [("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REF_PROTECTED","false"),("GITHUB_ACTOR","other"),("GITHUB_TRIGGERING_ACTOR","other"),("APPROVED_REPOSITORY_ID","99"),("ASC_APPROVED_RUN_ID","124"),("ASC_APPROVED_COMMIT","b"*40),("ASC_APPROVED_MODE",p.MODE_UPLOAD),("ASC_RUN_APPROVAL_SHA256","x"),("ASC_EXCLUSIVE_OPERATION_REVIEWED","false"),("ASC_NO_REPIN_OR_RESEND","false"),("ASC_APPROVED_AT",str(now+1)),("ASC_APPROVED_UNTIL",str(now)),("ASC_APPROVED_UNTIL",str(now+1200)),("ASC_APPROVED_BUILD","2"),("ASC_APPROVED_VERSION","9.9"),("RUNNER_DEBUG","1")]:
+for k,v in [("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REF_PROTECTED","false"),("GITHUB_ACTOR","other"),("GITHUB_TRIGGERING_ACTOR","other"),("APPROVED_REPOSITORY_ID","99"),("ASC_APPROVED_RUN_ID","124"),("ASC_APPROVED_COMMIT","b"*40),("ASC_APPROVED_MODE",p.MODE_UPLOAD),("ASC_RUN_APPROVAL_SHA256","x"),("ASC_EXCLUSIVE_OPERATION_REVIEWED","false"),("ASC_NO_REPIN_OR_RESEND","false"),("ASC_APPROVED_AT",str(now+1)),("ASC_APPROVED_UNTIL",str(now)),("ASC_APPROVED_UNTIL",str(now+1200)),("ASC_APPROVED_BUILD","1"),("ASC_APPROVED_VERSION","9.9"),("RUNNER_DEBUG","1")]:
  deny(lambda k=k,v=v:p.load_binding(secret(),dict(e,**{k:v}),p.MODE_DIAG,now))
 for k,v in [("role","Admin"),("scope","all-apps"),("public_key_sha256","a"*64),("binding_review_until",now-1),("binding_review_until",now+91*86400),("static_approval_sha256","x"),("target",dict(binding["target"],repository_id="99")),("target",dict(binding["target"],first_release_only=False)),("key_id","x"),("issuer","x")]:
  deny(lambda k=k,v=v:p.load_binding(secret(dict(binding,**{k:v})),e,p.MODE_DIAG,now))
@@ -55,7 +55,7 @@ with patch.object(s.sys,"argv",["owner_signing.py","persistent_upload"]),patch.o
 with patch.dict(s.os.environ,dict(e,ASC_RELEASE_CREDENTIAL_B64=secret(),RELEASE_P12_B64="dummy"),clear=True),patch.object(s.sys,"argv",["owner_signing.py","asc_diagnostic_only"]),patch.object(s,"source_gate"),patch("persistent.diagnostic_only",side_effect=AssertionError("must not call")) as call,patch("time.time",return_value=now),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
  ck(s.main()==2 and not call.called)
 workflow=(ROOT/".github/workflows/owner-signing.yml").read_text()
-asc=workflow[workflow.index("  asc_verify:"):]
+asc=workflow[workflow.index("  asc_verify:"):workflow.index("  build2_verify:")]
 ck(asc.count("runs-on: ubuntu-24.04")==2 and "environment: owner-release" in asc and "needs: asc_verify" in asc)
 ck("secrets.ASC_RELEASE_CREDENTIAL_B64" in asc and asc.count("secrets.")==1 and "RELEASE_P12" not in asc and "xcodebuild" not in asc and "UPLOAD_API_KEY_B64" not in workflow and "tools/owner_signing.py upload" not in workflow)
 ck(asc.count("!inputs.internal_upload")==2 and "cancel-in-progress: false" in workflow)
@@ -63,7 +63,7 @@ ck(asc.count("!inputs.internal_upload")==2 and "cancel-in-progress: false" in wo
 import urllib.error
 from asc_diagnostic import error_category
 direct=prefix+"/buildUploads";rel=prefix+"/relationships/buildUploads";detail="/v1/buildUploads/opaque-id"
-upload={"type":"buildUploads","id":"opaque-id","attributes":{"cfBundleShortVersionString":"0.1.0","cfBundleVersion":"1","createdDate":"2026-12-25T10:00:00Z","platform":"IOS","state":{"state":"PROCESSING"}}}
+upload={"type":"buildUploads","id":"opaque-id","attributes":{"cfBundleShortVersionString":"0.1.0","cfBundleVersion":"2","createdDate":"2026-12-25T10:00:00Z","platform":"IOS","state":{"state":"PROCESSING"}}}
 secret_error="SYNTHETIC_PAYLOAD_NEVER_PRINT"
 def err(url,status=403,code="FORBIDDEN"):
  return urllib.error.HTTPError(url,status,secret_error,{},io.BytesIO(json.dumps({"errors":[{"status":str(status),"code":code,"detail":secret_error}]}).encode()))

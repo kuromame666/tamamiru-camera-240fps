@@ -90,7 +90,7 @@ v=importlib.util.module_from_spec(spec);spec.loader.exec_module(v)
 privacy=plistlib.loads((R/"CaptureTest/PrivacyInfo.xcprivacy").read_bytes())
 product=dict(info,CFBundleIdentifier="org.example.tamamiru.camera",DTPlatformName="iphonesimulator",CFBundleSupportedPlatforms=["iPhoneSimulator"],MinimumOSVersion="17.0")
 v.verify(product,privacy,privacy);ck("unsigned metadata positive",True)
-for k,val in [("CFBundleIdentifier","other"),("CFBundleDisplayName","other"),("DTPlatformName","iphoneos"),("CFBundleVersion","2")]:
+for k,val in [("CFBundleIdentifier","other"),("CFBundleDisplayName","other"),("DTPlatformName","iphoneos"),("CFBundleVersion","1")]:
     try:v.verify(dict(product,**{k:val}),privacy,privacy)
     except AssertionError:ck("unsigned metadata negative",True)
     else:raise AssertionError(k)

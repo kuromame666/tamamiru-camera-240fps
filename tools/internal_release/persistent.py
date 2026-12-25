@@ -12,9 +12,9 @@ MODE_UPLOAD="internal-upload"
 REVIEW_SECONDS=90*86400
 RUN_SECONDS=1200
 
-def run_guard(env,mode,now):
+def run_guard(env,mode,now,*,allow_build2=False):
     sign.guard(env)
-    need(mode==MODE_DIAG) # Persistent upload is disabled pending durable cross-run reservation.
+    need(mode==MODE_DIAG or (allow_build2 is True and mode==MODE_UPLOAD and env.get("ASC_APPROVED_BUILD")=="2" and env.get("ASC_APPROVED_VERSION")=="0.1.0"))
     need(env.get("ASC_RUN_MODE")==mode and env.get("ASC_APPROVED_MODE")==mode)
     run=env.get("GITHUB_RUN_ID","")
     need(re.fullmatch("[1-9][0-9]*",run) and env.get("ASC_APPROVED_RUN_ID")==run)
@@ -31,8 +31,8 @@ def run_guard(env,mode,now):
     need(env.get("ASC_APPROVED_VERSION")==info["CFBundleShortVersionString"] and env.get("ASC_APPROVED_BUILD")==info["CFBundleVersion"])
     return end
 
-def load_binding(secret,env,mode,now):
-    deadline=run_guard(env,mode,now)
+def load_binding(secret,env,mode,now,*,allow_build2=False):
+    deadline=run_guard(env,mode,now,allow_build2=allow_build2)
     c=json.loads(blob(secret),object_pairs_hook=unique)
     fields={"schema","role","scope","key_id","issuer","public_key_sha256","key_b64","binding_reviewed_at","binding_review_until","static_approval_sha256","target"}
     need(type(c) is dict and set(c)==fields and c["schema"]=="asc-persistent-v1")
