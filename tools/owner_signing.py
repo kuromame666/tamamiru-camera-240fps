@@ -26,15 +26,25 @@ class ImportGate(Gate):
         self.category=category if category in IMPORT_CLASSES.values() else "UNKNOWN"
         super().__init__()
 class Diagnostic:
-    STAGES=frozenset(("ENTRY","SOURCE_GUARD","SECRET_POLICY","PROFILE_B64","P12_B64","SDK_CHECK","PROFILE_CMS","PROFILE_VERIFY","KEYCHAIN_PREPARE","KEYCHAIN_CREATE","KEYCHAIN_UNLOCK","KEYCHAIN_SWITCH","P12_IMPORT","KEY_PARTITION","IDENTITY","PROFILE_INSTALL","ARCHIVE","EXPORT","IPA_CONTAINER","IPA_SIGNATURE","IPA_PROFILE","IPA_ENTITLEMENTS","IPA_LEAF","IPA_INFO","IPA_STRUCTURE","VERIFIED","CLEANUP","TEMP_PREPARE","TEMP_CLEANUP","COMPLETE"))
+    STAGES=frozenset(("ENTRY","SOURCE_GUARD","SECRET_POLICY","PROFILE_B64","P12_B64","SDK_CHECK","PROFILE_CMS","PROFILE_VERIFY","KEYCHAIN_PREPARE","KEYCHAIN_CREATE","KEYCHAIN_UNLOCK","KEYCHAIN_SWITCH","P12_IMPORT","KEY_PARTITION","IDENTITY","PROFILE_INSTALL","ARCHIVE","EXPORT","IPA_CONTAINER","IPA_SIGNATURE","IPA_PROFILE","IPA_ENTITLEMENTS","IPA_LEAF","IPA_INFO","IPA_STRUCTURE","IPA_PRIVACY","IPA_NESTED","UPLOAD_ARCHIVE_FINGERPRINT","UPLOAD_CONTRACT","UPLOAD_OPTIONS","UPLOAD_TOKEN","UPLOAD_OPERATOR_PIN","UPLOAD_LEDGER","UPLOAD_BOUND_TOKEN","UPLOAD_CONTEXT","UPLOAD_KEY","UPLOAD_ARCHIVE_RECHECK","ASC_APP","ASC_BUILDS","ASC_UPLOADS","ASC_DUPLICATE","ASC_GROUPS","ASC_GROUP_ATTRS","ASC_APP_TESTERS","ASC_GROUP_TESTERS","ASC_PREFLIGHT_FRESHNESS","UPLOAD_TEMP","UPLOAD_PRE_SEND","UPLOAD_RESERVE","UPLOAD_CALL","UPLOAD_LEDGER_COMPLETE","UPLOAD_READBACK","UPLOAD_TEMP_CLEANUP","VERIFIED","CLEANUP","TEMP_PREPARE","TEMP_CLEANUP","COMPLETE"))
     CLEAN=frozenset(("NOT_STARTED","NOT_REQUIRED","PENDING","COMPLETE","FAILED_OR_UNKNOWN"))
     def __init__(self):
         self.stage="ENTRY";self.start=time.monotonic()
         self.keychain="NOT_STARTED";self.temp="NOT_STARTED"
         self.import_category="UNKNOWN";self.import_parser="NOT_RUN"
+        self.upload_boundary="NOT_ENTERED";self.asc_category="NOT_RUN"
     def mark(self,stage):
         need(stage in self.STAGES)
         self.stage=stage;self.start=time.monotonic()
+    def set_upload_boundary(self,state):
+        allowed={"NOT_ENTERED","RESERVED","CALL_BOUNDARY_ENTERED","CALL_RETURNED"}
+        need(state in allowed)
+        self.upload_boundary=state
+        # Immediate fixed progress marker, useful even if terminated before cleanup.
+        print("OWNER_UPLOAD_BOUNDARY "+state,flush=True)
+    def set_asc_category(self,category):
+        allowed={"NOT_RUN","HTTP_BAD_REQUEST","HTTP_UNAUTHORIZED","HTTP_FORBIDDEN","HTTP_NOT_FOUND","HTTP_RATE_LIMIT","HTTP_SERVER_ERROR","HTTP_OTHER","HTTPS_TRANSPORT_ERROR","RESPONSE_OR_POLICY_REJECTED","PASS"}
+        need(category in allowed);self.asc_category=category
     def emit(self):
         # Fixed labels only. No exception, subprocess, path, identifiers or values.
         elapsed=time.monotonic()-self.start
@@ -43,6 +53,9 @@ class Diagnostic:
         keychain=self.keychain if self.keychain in self.CLEAN and self.keychain!="PENDING" else "FAILED_OR_UNKNOWN"
         temp=self.temp if self.temp in self.CLEAN and self.temp!="PENDING" else "FAILED_OR_UNKNOWN"
         print("OWNER_RELEASE_DIAGNOSTIC stage="+stage+" elapsed="+bucket+" keychain_cleanup="+keychain+" temp_cleanup="+temp,file=sys.stderr)
+        boundary=self.upload_boundary if self.upload_boundary in {"NOT_ENTERED","RESERVED","CALL_BOUNDARY_ENTERED","CALL_RETURNED"} else "UNKNOWN"
+        category=self.asc_category if self.asc_category in {"NOT_RUN","HTTP_BAD_REQUEST","HTTP_UNAUTHORIZED","HTTP_FORBIDDEN","HTTP_NOT_FOUND","HTTP_RATE_LIMIT","HTTP_SERVER_ERROR","HTTP_OTHER","HTTPS_TRANSPORT_ERROR","RESPONSE_OR_POLICY_REJECTED","PASS"} else "UNKNOWN"
+        print("OWNER_UPLOAD_DIAGNOSTIC boundary="+boundary+" asc="+category,file=sys.stderr)
         if stage=="P12_IMPORT":
             category=self.import_category if self.import_category in set(IMPORT_CLASSES.values())|{"UNKNOWN"} else "UNKNOWN"
             parser=self.import_parser if self.import_parser in {"PARSER_READ_PASS","PARSER_READ_REJECT","UNAVAILABLE","NOT_RUN"} else "UNAVAILABLE"
@@ -280,8 +293,10 @@ def sign(r,q,raw,p12,password,w,home,diag=None,archive_gate=None):
         mark(diag,"IPA_INFO")
         verified_info=read(app/"Info.plist");signed_info(verified_info,q)
         mark(diag,"IPA_STRUCTURE")
-        need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy") and not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
+        mark(diag,"IPA_PRIVACY");need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy"))
+        mark(diag,"IPA_NESTED");need(not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
         if archive_gate is not None:
+            mark(diag,"UPLOAD_ARCHIVE_FINGERPRINT")
             archive_gate.verified(archive,options,ipa,{"bundle":verified_info["CFBundleIdentifier"],"team":q["team"],"profile_uuid":q["profile_uuid"],"leaf_sha1":leaf,"version":verified_info["CFBundleShortVersionString"],"build":verified_info["CFBundleVersion"]})
         mark(diag,"VERIFIED")
         # No upload, artifact, public receipt, or private output copying. Temporary directory owns the IPA.
@@ -307,21 +322,29 @@ def main():
     os.umask(0o077);sys.dont_write_bytecode=True
     diag=Diagnostic()
     try:
-        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign","upload_guard","upload"})
-        upload=sys.argv[1]=="upload"
-        signing=sys.argv[1] in {"sign","upload"}
+        permanent_secret=os.environ.pop("ASC_RELEASE_CREDENTIAL_B64",None)
         upload_inputs={k:os.environ.pop(k,None) for k in ("UPLOAD_CONTRACT_B64","UPLOAD_API_KEY_B64")}
         inputs={k:os.environ.pop(k,None) for k in SECRET_KEYS}
         need(os.environ.pop("RELEASE_POLICY_JSON",None) is None)
+        # No production upload entrance exists pending durable cross-run ledger.
+        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign","persistent_guard","asc_diagnostic_only"})
+        need(permanent_secret is None or sys.argv[1]=="asc_diagnostic_only")
+        need(all(v is None for v in upload_inputs.values()))
+        signing=sys.argv[1]=="sign"
+        persistent=sys.argv[1] in {"persistent_guard","asc_diagnostic_only"}
         diag.mark("SOURCE_GUARD");source_gate()
-        if sys.argv[1] in {"upload_guard","upload"}:
+        if persistent:
             sys.path.insert(0,str(ROOT/"tools/internal_release"))
-            from operational import preguard,make_gate
-            preguard(os.environ)
+            from persistent import run_guard,diagnostic_only,MODE_DIAG
+            run_guard(os.environ,MODE_DIAG,int(time.time()))
+            need(all(v is None for v in inputs.values()))
+            if sys.argv[1]=="asc_diagnostic_only":
+                result=diagnostic_only(os.environ,permanent_secret,diag=diag);diag.emit();return result
+            need(permanent_secret is None)
         if not signing:print("OWNER_SOURCE_GATE_PASS");return 0
         guard(os.environ)
         q,raw,p12,password=parse_secrets(inputs,diag)
-        gate=make_gate(os.environ,upload_inputs,q) if upload else None
+        gate=None
         def interrupt(*_):raise Gate()
         signal.signal(signal.SIGTERM,interrupt);signal.signal(signal.SIGINT,interrupt)
         failed=False
@@ -339,12 +362,13 @@ def main():
             raise Gate() from None
         need(not failed)
         diag.mark("COMPLETE");diag.emit()
-        if upload:return gate.emit()
         print("SIGNED_LOCAL_CHECK_PASS_NO_UPLOAD_NO_ARTIFACT");return 0
     except BaseException:
         # No exception details or subprocess output: logs are public.
         diag.emit()
         print("OWNER_RELEASE_GATE_REJECTED",file=sys.stderr)
         if len(sys.argv)==2 and sys.argv[1]=="upload":print("UPLOAD_UNCONFIRMED_REVOKE_KEY_NO_RETRY")
+        if len(sys.argv)==2 and sys.argv[1]=="persistent_upload":print("UPLOAD_UNCONFIRMED_CLEAR_RUN_PIN_NO_RETRY")
+        if len(sys.argv)==2 and sys.argv[1]=="asc_diagnostic_only":print("ASC_READ_ONLY_REJECTED_NO_UPLOAD_CLEAR_RUN_PIN")
         return 2
 if __name__=="__main__":sys.exit(main())

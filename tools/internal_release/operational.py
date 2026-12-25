@@ -4,7 +4,7 @@ import owner_signing as sign
 from upload_policy_model import need,exact
 from archive_gate import fingerprint
 from direct_upload import issue_operational,revoke
-from team_adapter import grant,load_key,bind_team,execute_apple_once,https_get,DirectXcodeRunner,TARGET,EXCEPTION
+from team_adapter import grant,load_key,bind_team,execute_apple_once,https_get,DirectXcodeRunner,ReadOnlyASC,TARGET,EXCEPTION
 from attempt_ledger import AttemptLedger
 from operator_mode import operator_mode
 UPLOAD_SECRETS=("UPLOAD_CONTRACT_B64","UPLOAD_API_KEY_B64")
@@ -21,7 +21,7 @@ def unique(pairs):
     r={}
     for k,v in pairs:need(k not in r);r[k]=v
     return r
-def make_gate(env,inputs,q,now=lambda:int(time.time()),transport=https_get,runner=None):
+def make_gate(env,inputs,q,now=lambda:int(time.time()),transport=https_get,runner=None,diag=None):
     preguard(env)
     c=json.loads(blob(inputs["UPLOAD_CONTRACT_B64"]),object_pairs_hook=unique)
     need(type(c) is dict and set(c)==set(TARGET)|{"key_id","issuer","public_key_sha256","approval_ref","observed_at","exception_expires_at","attestations"})
@@ -40,11 +40,21 @@ def make_gate(env,inputs,q,now=lambda:int(time.time()),transport=https_get,runne
     # Re-run actual help validation inside the secret-bearing CLI, not simply trust workflow order.
     import xcode_help_probe as helper
     need(helper.run(require_manual=True)==0)
-    return OperationalGate(expected,fields,key,env,now,transport,runner or DirectXcodeRunner())
+    return OperationalGate(expected,fields,key,env,now,transport,runner or DirectXcodeRunner(),diag)
 class OperationalGate:
-    def __init__(self,expected,fields,key,env,now,transport,runner):
+    def __init__(self,expected,fields,key,env,now,transport,runner,diag=None):
         self.expected=dict(expected);self.fields=fields;self.key=key;self.env=dict(env)
-        self.now=now;self.transport=transport;self.runner=runner;self.phase="initial";self.result=None;self.token=None
+        self.now=now;self.transport=transport;self.runner=runner;self.phase="initial";self.result=None;self.token=None;self.diag=diag
+    def mark(self,stage):
+        if self.diag is not None:self.diag.mark(stage)
+    def preflight(self):
+        need(self.phase=="initial")
+        self.mark("UPLOAD_KEY")
+        key=load_key(self.key,dict(self.fields)["public_key_sha256"])
+        # Read-only initial check before spending time signing. Fresh complete
+        # GET is still repeated by execute_apple_once immediately before send.
+        api=ReadOnlyASC(self.fields,key,self.now,self.transport,self.diag)
+        api.initial()
     def before_archive_validation(self,path):
         need(self.phase=="initial");self.archive=path;self.digest=fingerprint(path);self.phase="archive"
     def after_archive(self,path,contract):
@@ -56,21 +66,21 @@ class OperationalGate:
     def after_export(self,path):
         need(self.phase=="validated" and path==self.archive and fingerprint(path)==self.digest);self.phase="exported"
     def verified(self,path,options,ipa,contract):
-        need(self.phase=="exported" and path==self.archive and fingerprint(path)==self.digest)
-        need(contract==self.contract and ipa.is_file() and not ipa.is_symlink())
+        self.mark("UPLOAD_ARCHIVE_FINGERPRINT");need(self.phase=="exported" and path==self.archive and fingerprint(path)==self.digest)
+        self.mark("UPLOAD_CONTRACT");need(contract==self.contract and ipa.is_file() and not ipa.is_symlink())
         expected=dict(self.expected,archive_sha256=self.digest)
-        opts=plistlib.loads(options.read_bytes());exact(opts,expected)
+        self.mark("UPLOAD_OPTIONS");opts=plistlib.loads(options.read_bytes());exact(opts,expected)
         # Bind immutable source, run, release and archive verified by current native sign path.
-        proposal=issue_operational(expected,opts,self.fields,dict(native_archive_metadata_verified=True,native_archive_signature_verified=True,local_ipa_verified=True,same_archive_verified=True,source_run_verified=True,manual_help_verified=True,owner_grant_verified=True))
+        self.mark("UPLOAD_TOKEN");proposal=issue_operational(expected,opts,self.fields,dict(native_archive_metadata_verified=True,native_archive_signature_verified=True,local_ipa_verified=True,same_archive_verified=True,source_run_verified=True,manual_help_verified=True,owner_grant_verified=True))
         self.token=proposal["release_token"]
         f=dict(self.fields);env=dict(self.env)
         env.update(UPLOAD_OWNER_EXPLICIT_APPROVAL="true",UPLOAD_APPROVED_COMMIT=expected["commit"],UPLOAD_CANCEL_IN_PROGRESS="false")
         for label,k in (("APP_ID","app_id"),("BUNDLE","bundle"),("VERSION","version"),("BUILD","build"),("GROUP_ID","group_id"),("OWNER_TESTER_ID","owner_tester_id")):env["UPLOAD_APPROVED_"+label]=expected[k]
         for label,k in (("KEY_ID","key_id"),("PUBLIC_KEY_SHA256","public_key_sha256"),("APPROVAL_REF","approval_ref")):env["UPLOAD_APPROVED_"+label]=f[k]
         for label in ("OPERATOR_RECORDED_ONCE","OPERATOR_NO_REPIN","PROTECTED_MAIN","OWNER_ENVIRONMENT_REVIEWED","SAME_REPO_CONCURRENCY","ONE_USE_KEY"):env["UPLOAD_"+label]="true"
-        ctx,pin=operator_mode(env,expected,self.fields)
-        ledger=AttemptLedger(path.parent/"attempt.sqlite",operator_pin=pin)
-        self.result=execute_apple_once(proposal,path,self.key,self.now,self.transport,self.runner,ledger=ledger,run_context=ctx,operator_pin=pin)
+        self.mark("UPLOAD_OPERATOR_PIN");ctx,pin=operator_mode(env,expected,self.fields)
+        self.mark("UPLOAD_LEDGER");ledger=AttemptLedger(path.parent/"attempt.sqlite",operator_pin=pin)
+        self.result=execute_apple_once(proposal,path,self.key,self.now,self.transport,self.runner,ledger=ledger,run_context=ctx,operator_pin=pin,diag=self.diag)
         self.phase="attempted"
     def abort(self):
         if self.token is not None:revoke(self.token)

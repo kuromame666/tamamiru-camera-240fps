@@ -29,7 +29,7 @@ def enc(x):return base64.b64encode(x).decode()
 def inp(c):return dict(UPLOAD_CONTRACT_B64=enc(json.dumps(c).encode()),UPLOAD_API_KEY_B64=enc(pem))
 def page(data):return {"data":data,"links":{"next":None},"meta":{"paging":{"total":len(data)}}}
 prefix="/v1/apps/111"
-def items():return {prefix:{"data":{"type":"apps","id":"111","attributes":{"bundleId":q["bundle"]}}},prefix+"/builds":page([]),prefix+"/buildUploads":page([]),prefix+"/betaGroups":page([{"type":"betaGroups","id":"group","attributes":{"isInternalGroup":True,"hasAccessToAllBuilds":False,"publicLinkEnabled":False}}]),prefix+"/betaTesters":page([{"type":"betaTesters","id":"tester"}]),"/v1/betaGroups/group/betaTesters":page([{"type":"betaTesters","id":"tester"}])}
+def items():return {prefix:{"data":{"type":"apps","id":"111","attributes":{"bundleId":q["bundle"]}}},prefix+"/builds":page([]),prefix+"/buildUploads":page([]),prefix+"/betaGroups":page([{"type":"betaGroups","id":"group","attributes":{"isInternalGroup":True,"hasAccessToAllBuilds":False,"publicLinkEnabled":False}}]),"/v1/betaTesters":page([{"type":"betaTesters","id":"tester"}]),"/v1/betaGroups/group/betaTesters":page([{"type":"betaTesters","id":"tester"}])}
 count=0;t=time.perf_counter()
 def ck(v):
  global count
@@ -71,17 +71,18 @@ for field in ("UPLOAD_APPROVED_RUN_ID","GITHUB_RUN_ATTEMPT","GITHUB_REF_PROTECTE
 with m.patch("xcode_help_probe.run",return_value=2):deny(lambda:make_gate(e,inp(c),q,lambda:int(time.time())))
 print(f"OPERATIONAL_RELEASE_PC_PASS {count} checks {time.perf_counter()-t:.6f}s")
 before=count
-for mode in ("sign","upload","upload_guard"):
- env=dict(e,**ns["inputs"],**inp(c))
+# Adapted CLI contract: legacy one-shot upload is deliberately disabled.
+# Original synthetic adapter/function coverage above is unchanged.
+for mode in ("sign","upload","upload_guard","persistent_upload"):
+ env=dict(e,**ns["inputs"])
+ if mode!="sign":env.update(inp(c))
  out=io.StringIO();err=io.StringIO()
- with m.patch.dict(os.environ,env,clear=True),m.patch.object(sign,"source_gate"),m.patch.object(sign,"sign") as sg,m.patch("operational.make_gate") as mg,m.patch.object(sys,"argv",["owner_signing.py",mode]),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),m.patch("signal.signal"):
-  mg.return_value.emit.return_value=2
+ with m.patch.dict(os.environ,env,clear=True),m.patch.object(sign,"source_gate") as source,m.patch.object(sign,"sign") as sg,m.patch("operational.make_gate") as mg,m.patch.object(sys,"argv",["owner_signing.py",mode]),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),m.patch("signal.signal"):
   result=sign.main()
   ck(all(k not in os.environ for k in UPLOAD_SECRETS))
-  ck(mg.called==(mode=="upload") and sg.called==(mode!="upload_guard"))
+  ck(not mg.called and sg.called==(mode=="sign") and source.called==(mode=="sign"))
   if mode=="sign":ck(sg.call_args.kwargs["archive_gate"] is None and result==0)
-  if mode=="upload":ck(sg.call_args.kwargs["archive_gate"] is mg.return_value and result==2)
-  if mode=="upload_guard":ck(result==0)
+  else:ck(result==2)
 print(f"CLI_MODE_PC_PASS {count-before} checks")
 from xcode_help_probe import manual_help_verified
 phrase="Allow xcodebuild to communicate with the Apple Developer website. For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates. For manually signed targets, xcodebuild will download missing or updated provisioning profiles. Requires a developer account to have been added in Xcode's Accounts settings or an App Store Connect authentication key to be specified via the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters."

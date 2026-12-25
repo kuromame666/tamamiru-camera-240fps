@@ -1,7 +1,7 @@
 """Isolated adapter for a one-use, explicitly approved Developer team key.
 Entry only via separately protected explicit release mode.
 """
-import base64,hashlib,json,re,time,urllib.parse,urllib.request,ssl
+import base64,hashlib,json,re,time,urllib.parse,urllib.request,urllib.error,ssl
 from dataclasses import dataclass
 from upload_policy_model import need,Reject
 from cryptography.hazmat.primitives import hashes,serialization
@@ -45,7 +45,12 @@ def load_key(data,expected_sha):
 def make_jwt(key,grant_fields,path,now):
     # Scope exact GET relationship path, not an all-app API token.
     g=dict(grant_fields);need(type(now) is int and now<g["_expires_at"])
-    need(path.startswith("/v1/") and "?" not in path and "#" not in path)
+    need(path.startswith("/v1/") and "#" not in path)
+    # Apple documents app-filtered GET /v1/betaTesters, NOT an app subroute.
+    # Scope must contain the exact filter; never issue an unfiltered list token.
+    if path.startswith("/v1/betaTesters"):
+        need(valid_id(g["app_id"]) and path=="/v1/betaTesters?filter[apps]="+g["app_id"])
+    else:need("?" not in path)
     header={"alg":"ES256","kid":g["key_id"],"typ":"JWT"}
     payload={"iss":g["issuer"],"iat":now,"exp":min(now+60,g["_expires_at"]),"aud":"appstoreconnect-v1","scope":["GET "+path]}
     msg=(base64url(canonical(header))+"."+base64url(canonical(payload))).encode("ascii")
@@ -70,22 +75,34 @@ def https_get(url,jwt):
     return json.loads(data,object_pairs_hook=unique)
 
 class ReadOnlyASC:
-    def __init__(self,grant_fields,key,now,transport):
-        self.g=dict(grant_fields);self.key=key;self.now=now;self.transport=transport
+    def __init__(self,grant_fields,key,now,transport,diag=None):
+        self.g=dict(grant_fields);self.key=key;self.now=now;self.transport=transport;self.diag=diag
         a=self.g["app_id"];b=self.g["group_id"];t=self.g["owner_tester_id"]
         need(all(valid_id(x) for x in (a,b,t)))
-        self.paths={f"/v1/apps/{a}",f"/v1/apps/{a}/builds",f"/v1/apps/{a}/buildUploads",f"/v1/apps/{a}/betaGroups",f"/v1/apps/{a}/betaTesters",f"/v1/betaGroups/{b}/betaTesters"}
+        self.paths={f"/v1/apps/{a}",f"/v1/apps/{a}/builds",f"/v1/apps/{a}/buildUploads",f"/v1/apps/{a}/betaGroups","/v1/betaTesters",f"/v1/betaGroups/{b}/betaTesters"}
+    def mark(self,stage):
+        if self.diag is not None:self.diag.mark(stage);self.diag.set_asc_category("RESPONSE_OR_POLICY_REJECTED")
     def _url(self,url,path):
         u=urllib.parse.urlsplit(url)
         need(u.scheme=="https" and u.netloc=="api.appstoreconnect.apple.com" and u.path==path and not u.fragment)
         params=urllib.parse.parse_qsl(u.query,keep_blank_values=True,strict_parsing=True) if u.query else []
-        need(all(k in {"cursor","limit"} and v for k,v in params) and len({k for k,v in params})==len(params))
+        permitted={"cursor","limit"}|({"filter[apps]"} if path=="/v1/betaTesters" else set())
+        need(all(k in permitted and v for k,v in params) and len({k for k,v in params})==len(params))
+        if path=="/v1/betaTesters":need(dict(params).get("filter[apps]")==self.g["app_id"])
         return url
     def _fetch(self,url,path):
         need(path in self.paths)
-        return self.transport(self._url(url,path),make_jwt(self.key,tuple(self.g.items()),path,self.now()))
+        scope=path+"?filter[apps]="+self.g["app_id"] if path=="/v1/betaTesters" else path
+        try:return self.transport(self._url(url,path),make_jwt(self.key,tuple(self.g.items()),scope,self.now()))
+        except urllib.error.HTTPError as error:
+            mapping={400:"HTTP_BAD_REQUEST",401:"HTTP_UNAUTHORIZED",403:"HTTP_FORBIDDEN",404:"HTTP_NOT_FOUND",429:"HTTP_RATE_LIMIT"}
+            if self.diag is not None:self.diag.set_asc_category(mapping.get(error.code,"HTTP_SERVER_ERROR" if 500<=error.code<=599 else "HTTP_OTHER"))
+            raise Reject() from None
+        except (urllib.error.URLError,TimeoutError,ssl.SSLError,OSError):
+            if self.diag is not None:self.diag.set_asc_category("HTTPS_TRANSPORT_ERROR")
+            raise Reject() from None
     def all(self,path,typ):
-        url=ORIGIN+path;seen=set();ids=set();rows=[];total=None
+        url=ORIGIN+path+("?"+urllib.parse.urlencode({"filter[apps]":self.g["app_id"]}) if path=="/v1/betaTesters" else "");seen=set();ids=set();rows=[];total=None
         for _ in range(100):
             need(url not in seen);seen.add(url)
             obj=self._fetch(url,path)
@@ -103,15 +120,17 @@ class ReadOnlyASC:
         raise Reject()
     def initial(self):
         start=self.now();a=self.g["app_id"];b=self.g["group_id"];t=self.g["owner_tester_id"];p=f"/v1/apps/{a}"
-        obj=self._fetch(ORIGIN+p,p)
+        self.mark("ASC_APP");obj=self._fetch(ORIGIN+p,p)
         need(type(obj) is dict and "errors" not in obj and obj["data"]["type"]=="apps" and obj["data"]["id"]==a and obj["data"]["attributes"]["bundleId"]==self.g["bundle"])
-        builds=self.all(p+"/builds","builds");uploads=self.all(p+"/buildUploads","buildUploads")
-        need(builds==[] and uploads==[])
-        groups=self.all(p+"/betaGroups","betaGroups");need(len(groups)==1 and groups[0]["id"]==b)
-        attr=groups[0]["attributes"];need(attr["isInternalGroup"] is True and attr["hasAccessToAllBuilds"] is False and attr["publicLinkEnabled"] is False)
-        need([x["id"] for x in self.all(p+"/betaTesters","betaTesters")]==[t])
-        need([x["id"] for x in self.all(f"/v1/betaGroups/{b}/betaTesters","betaTesters")]==[t])
-        end=self.now();need(0<=end-start<=60)
+        self.mark("ASC_BUILDS");builds=self.all(p+"/builds","builds")
+        self.mark("ASC_UPLOADS");uploads=self.all(p+"/buildUploads","buildUploads")
+        self.mark("ASC_DUPLICATE");need(builds==[] and uploads==[])
+        self.mark("ASC_GROUPS");groups=self.all(p+"/betaGroups","betaGroups");need(len(groups)==1 and groups[0]["id"]==b)
+        self.mark("ASC_GROUP_ATTRS");attr=groups[0]["attributes"];need(attr["isInternalGroup"] is True and attr["hasAccessToAllBuilds"] is False and attr["publicLinkEnabled"] is False)
+        self.mark("ASC_APP_TESTERS");need([x["id"] for x in self.all("/v1/betaTesters","betaTesters")]==[t])
+        self.mark("ASC_GROUP_TESTERS");need([x["id"] for x in self.all(f"/v1/betaGroups/{b}/betaTesters","betaTesters")]==[t])
+        self.mark("ASC_PREFLIGHT_FRESHNESS");end=self.now();need(0<=end-start<=60)
+        if self.diag is not None:self.diag.set_asc_category("PASS")
         return {"observed_at":end,"app_id":a,"bundle":self.g["bundle"],"owner_group_id":b,"owner_tester_id":t,"first_release_empty":True,"build_ids":[x["id"] for x in builds],"upload_ids":[x["id"] for x in uploads]}
 
 # Process-local fixture ledger. Once an attempt is made, never retry even
@@ -140,12 +159,12 @@ def execute_once(proposal,archive,key_bytes,now,transport,runner,receipt_decoder
     need(callable(receipt_decoder))
     return _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,ledger=ledger,run_context=run_context)
 
-def execute_apple_once(proposal,archive,key_bytes,now,transport,runner,*,ledger=None,run_context=None,operator_pin=None,clock_ns=time.time_ns):
+def execute_apple_once(proposal,archive,key_bytes,now,transport,runner,*,ledger=None,run_context=None,operator_pin=None,clock_ns=time.time_ns,diag=None):
     """Explicit operator-pinned, no-receipt route; no default live transport."""
     need(operator_pin is not None)
-    return _execute(proposal,archive,key_bytes,now,transport,runner,None,ledger=ledger,run_context=run_context,operator_pin=operator_pin,clock_ns=clock_ns)
+    return _execute(proposal,archive,key_bytes,now,transport,runner,None,ledger=ledger,run_context=run_context,operator_pin=operator_pin,clock_ns=clock_ns,diag=diag)
 
-def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,ledger=None,run_context=None,operator_pin=None,clock_ns=time.time_ns):
+def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,ledger=None,run_context=None,operator_pin=None,clock_ns=time.time_ns,diag=None):
     """Isolated injectable adapter, never called by public CLI/workflow.
     Even a successful process exit is not delivery proof. No automatic retry.
     Actual receipt decoder/credential scope and manual no-provisioning auth
@@ -154,13 +173,18 @@ def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,l
     import os,pathlib,tempfile,plistlib
     from archive_gate import fingerprint
     from upload_policy_model import exact
-    token,expected,fields=_bound(proposal,now());g=dict(fields)
+    def mark(stage):
+        if diag is not None:diag.mark(stage)
+    def boundary(state):
+        if diag is not None:diag.set_upload_boundary(state)
+    mark("UPLOAD_BOUND_TOKEN");token,expected,fields=_bound(proposal,now());g=dict(fields)
+    need(g.get("_credential_mode")!="persistent")
     need((receipt_decoder is None or callable(receipt_decoder)) and callable(transport))
     from attempt_ledger import AttemptLedger
     need(type(ledger) is AttemptLedger)
     # Actual connected wrapper must derive this from the protected run env
     # and operator pin, not caller-selected release options.
-    required={"run_id","approved_run_id","run_attempt","commit","approved_commit","key_id","app_id","version","build"}
+    mark("UPLOAD_CONTEXT");required={"run_id","approved_run_id","run_attempt","commit","approved_commit","key_id","app_id","version","build"}
     need(type(run_context) is dict and set(run_context)==required)
     need(run_context["run_id"]==run_context["approved_run_id"]==expected["run_id"]
          and type(run_context["run_attempt"]) is int and run_context["run_attempt"]==1
@@ -170,36 +194,38 @@ def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,l
     if operator_pin is not None:
         verify_operator_pin(operator_pin,expected,g,run_context,ledger)
     else:need(ledger.operator_pin is None)
-    key=load_key(key_bytes,g["public_key_sha256"])
-    api=ReadOnlyASC(fields,key,now,transport)
+    mark("UPLOAD_KEY");key=load_key(key_bytes,g["public_key_sha256"])
+    api=ReadOnlyASC(fields,key,now,transport,diag)
     archive=pathlib.Path(archive)
-    need(fingerprint(archive)==expected["archive_sha256"])
+    mark("UPLOAD_ARCHIVE_RECHECK");need(fingerprint(archive)==expected["archive_sha256"])
     options=proposal["options"]
     need(options["destination"]=="upload")
     exact(dict(options,destination="export"),expected)
     fresh=api.initial()
     need(0<=now()-fresh["observed_at"]<=60)
     # Mark attempted before invoking Xcode; an uncertain error must not resend.
+    mark("UPLOAD_TEMP")
     with tempfile.TemporaryDirectory(prefix="internal-upload-") as td:
         root=pathlib.Path(td);keyfile=root/"key.p8";optfile=root/"UploadOptions.plist"
         def put(path,data):
             fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
             with os.fdopen(fd,"wb") as out:out.write(data)
         put(keyfile,key_bytes);put(optfile,plistlib.dumps(options))
-        need(fingerprint(archive)==expected["archive_sha256"] and now()<g["_expires_at"])
+        mark("UPLOAD_PRE_SEND");need(fingerprint(archive)==expected["archive_sha256"] and now()<g["_expires_at"])
         if now()-fresh["observed_at"]>60:
             fresh=api.initial()  # read-only refresh, never a second upload
         need(0<=now()-fresh["observed_at"]<=60 and now()<g["_expires_at"])
         argv=["xcodebuild","-exportArchive","-archivePath",str(archive),"-exportPath",str(root/"export"),"-exportOptionsPlist",str(optfile),
               "-authenticationKeyPath",str(keyfile),"-authenticationKeyID",g["key_id"],"-authenticationKeyIssuerID",g["issuer"]]
+        mark("UPLOAD_RESERVE")
         if operator_pin is not None:
             started_ns=clock_ns();need(type(started_ns) is int and abs(started_ns//1000000000-now())<=1)
             attempt=ledger.reserve(expected,g["key_id"],g["issuer"],token.digest,run_context["run_attempt"],preflight=fresh,started_ns=started_ns)
         else:attempt=ledger.reserve(expected,g["key_id"],g["issuer"],token.digest,run_context["run_attempt"])
-        result=None;attempt_result="XCODE_REJECTED_OR_UNKNOWN"
+        boundary("RESERVED");result=None;attempt_result="XCODE_REJECTED_OR_UNKNOWN"
         try:
             if operator_pin is not None:
-                returned=runner.run_upload(argv)
+                mark("UPLOAD_CALL");boundary("CALL_BOUNDARY_ENTERED");returned=runner.run_upload(argv);boundary("CALL_RETURNED")
                 need(returned in {"XCODE_RETURNED_SUCCESS","XCODE_EXIT_FAILURE","XCODE_REJECTED_OR_UNKNOWN"})
                 attempt_result=returned
             else:
@@ -216,7 +242,8 @@ def _execute(proposal,archive,key_bytes,now,transport,runner,receipt_decoder,*,l
             pass
         # Only the successful runner/validated decoder path can register
         # a receipt. Unknown/failure is consumed and cannot be re-registered.
-        ledger._complete(attempt,token.digest,result,attempt_result if operator_pin is not None else None)
+        mark("UPLOAD_LEDGER_COMPLETE");ledger._complete(attempt,token.digest,result,attempt_result if operator_pin is not None else None)
+        mark("UPLOAD_READBACK")
         try:
             if operator_pin is not None:
                 current={"apple_receive_state":apple_received_readback(api,token,ledger,attempt)}
@@ -243,7 +270,7 @@ def verified_readback(api,token,ledger,attempt_id):
     builds=api.all(root+"/builds","builds")
     groups=api.all(root+"/betaGroups","betaGroups");need(len(groups)==1 and groups[0]["id"]==expected["group_id"])
     attr=groups[0]["attributes"];need(attr["isInternalGroup"] is True and attr["hasAccessToAllBuilds"] is False and attr["publicLinkEnabled"] is False)
-    need([x["id"] for x in api.all(root+"/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
+    need([x["id"] for x in api.all("/v1/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
     need([x["id"] for x in api.all(f"/v1/betaGroups/{expected['group_id']}/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
     need(len(uploads)==len(builds)==1 and uploads[0]["id"]==receipt["upload_id"])
     upload=uploads[0];build=builds[0]
@@ -262,7 +289,7 @@ def verified_readback(api,token,ledger,attempt_id):
     attr=appgroups[0]["attributes"];need(attr["isInternalGroup"] is True and attr["hasAccessToAllBuilds"] is False and attr["publicLinkEnabled"] is False)
     group_members=api.all(f"/v1/betaGroups/{expected['group_id']}/betaTesters","betaTesters")
     need([x["id"] for x in group_members]==[expected["owner_tester_id"]])
-    need([x["id"] for x in api.all(root+"/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
+    need([x["id"] for x in api.all("/v1/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
     end=api.now();need(0<=end-start<=60)
     if not groups:return "INTERNAL_BUILD_VERIFIED_UNASSIGNED"
     need([x["id"] for x in groups]==[expected["group_id"]])
@@ -322,7 +349,7 @@ def apple_received_readback(api,token,ledger,attempt_id):
     builds=api.all(root+"/builds","builds")
     groups=api.all(root+"/betaGroups","betaGroups");need(len(groups)==1 and groups[0]["id"]==expected["group_id"])
     attr=groups[0]["attributes"];need(attr["isInternalGroup"] is True and attr["hasAccessToAllBuilds"] is False and attr["publicLinkEnabled"] is False)
-    need([x["id"] for x in api.all(root+"/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
+    need([x["id"] for x in api.all("/v1/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
     need([x["id"] for x in api.all(f"/v1/betaGroups/{expected['group_id']}/betaTesters","betaTesters")]==[expected["owner_tester_id"]])
     if not uploads and not builds:return "NO_APPLE_RECORD_OBSERVED"
     need(len(uploads)==1 and len(builds)<=1)
