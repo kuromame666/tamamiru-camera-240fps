@@ -83,14 +83,15 @@ ck("local sharing",info["UIFileSharingEnabled"] and info["LSSupportsOpeningDocum
 project=(R/'TamamiruCaptureTest.xcodeproj/project.pbxproj').read_text()
 ck("unsigned placeholder",project.count("org.example.tamamiru.camera")==2 and project.count("CODE_SIGNING_ALLOWED = NO")==2)
 s=(R/'CaptureTest/CaptureController.swift').read_text();d=(R/'CaptureTest/CaptureDiagnostics.swift').read_text();u=(R/'CaptureTest/CaptureTestApp.swift').read_text()
-ck("no automatic network or rewrite",all(x not in s+d+u for x in ("AVAssetExportSession","AVAssetWriter","AVMediaType.audio","URLSession","PHPhotoLibrary","removeItem(")))
+ck("no automatic network or rewrite",all(x not in s+d+u for x in ("AVAssetExportSession","AVAssetWriter","AVMediaType.audio","URLSession","PHPhotoLibrary")))
+ck("manual deletion only","removeItem(" not in s and s.count("Darwin.unlinkat(")==3 and "func deleteCapture(" in s and "func retryDeletion(" in s and 'Button("削除する",role:.destructive)' in u)
 ck("manual local share","FileShare(urls:payload.urls)" in u and "output.startRecording(to:url,recordingDelegate:self)" in s)
 spec=importlib.util.spec_from_file_location("verify_unsigned",R/"tools/verify_unsigned.py")
 v=importlib.util.module_from_spec(spec);spec.loader.exec_module(v)
 privacy=plistlib.loads((R/"CaptureTest/PrivacyInfo.xcprivacy").read_bytes())
 product=dict(info,CFBundleIdentifier="org.example.tamamiru.camera",DTPlatformName="iphonesimulator",CFBundleSupportedPlatforms=["iPhoneSimulator"],MinimumOSVersion="17.0")
 v.verify(product,privacy,privacy);ck("unsigned metadata positive",True)
-for k,val in [("CFBundleIdentifier","other"),("CFBundleDisplayName","other"),("DTPlatformName","iphoneos"),("CFBundleVersion","1")]:
+for k,val in [("CFBundleIdentifier","other"),("CFBundleDisplayName","other"),("DTPlatformName","iphoneos"),("CFBundleVersion","1"),("CFBundleVersion","2")]:
     try:v.verify(dict(product,**{k:val}),privacy,privacy)
     except AssertionError:ck("unsigned metadata negative",True)
     else:raise AssertionError(k)
