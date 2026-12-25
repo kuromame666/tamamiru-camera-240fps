@@ -1,0 +1,115 @@
+"""Narrow GitHub REST adapter: no Apple access; public ref metadata only."""
+import json,os,re,ssl,urllib.error,urllib.parse,urllib.request
+from upload_policy_model import need
+REF1="refs/tags/camera-consumed-v0.1.0-b1"
+REF2="refs/tags/camera-consumed-v0.1.0-b2"
+PATTERN="refs/tags/camera-consumed-*"
+HEX40=re.compile("[0-9a-f]{40}");HEX64=re.compile("[0-9a-f]{64}")
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):raise ValueError("redirect rejected")
+def _ref(payload,ref,commit):
+    need(type(payload) is dict and payload.get("ref")==ref)
+    obj=payload.get("object");need(type(obj) is dict and obj.get("type")=="commit" and obj.get("sha")==commit)
+
+PROBE="refs/tags/camera-consumed-probe-v0.0.0-b0"
+def api_path(ref):
+    need(ref in {REF1,REF2,PROBE})
+    return "/git/ref/"+ref[len("refs/"):]
+def write_path(ref):
+    need(ref==PROBE)
+    return "/git/refs/"+ref[len("refs/"):]
+class GitHub:
+    def __init__(self,repo,token):
+        need(type(repo) is str and re.fullmatch("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo))
+        need(type(token) is str and 0<len(token)<=4096 and "\n" not in token and "\r" not in token)
+        self.base="https://api.github.com/repos/"+repo;self.token=token
+        self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    def call(self,method,path,body=None):
+        need(method in {"GET","POST","PATCH","DELETE"})
+        need(path=="" or re.fullmatch("/rulesets/[1-9][0-9]*",path) or re.fullmatch("/git/commits/[0-9a-f]{40}",path) or path=="/git/refs" or path in {api_path(r) for r in (REF1,REF2,PROBE)} or path==write_path(PROBE))
+        if method=="POST":need(path=="/git/refs" and type(body) is dict and set(body)=={"ref","sha"} and body["ref"]==PROBE and HEX40.fullmatch(body["sha"]))
+        elif method=="PATCH":need(path==write_path(PROBE) and set(body)=={"sha","force"} and HEX40.fullmatch(body["sha"]) and body["force"] is True)
+        elif method=="DELETE":need(path==write_path(PROBE) and body is None)
+        else:need(body is None)
+        req=urllib.request.Request(self.base+path,method=method,data=None if body is None else json.dumps(body,separators=(",",":")).encode("ascii"),headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Authorization":"Bearer "+self.token,"Content-Type":"application/json"})
+        try:
+            with self.opener.open(req,timeout=10) as res:
+                need(res.geturl()==self.base+path)
+                raw=res.read(1048577);need(len(raw)<=1048576)
+                def unique(pairs):
+                    out={}
+                    for k,v in pairs:need(k not in out);out[k]=v
+                    return out
+                return res.status,json.loads(raw,object_pairs_hook=unique) if raw else {}
+        except urllib.error.HTTPError as err:
+            # Errors are deliberately not printed, parsed, or returned raw.
+            status=err.code
+            category="UNKNOWN"
+            try:
+                raw=err.read(65537)
+                if type(raw) is bytes and len(raw)<=65536:
+                    payload=json.loads(raw)
+                    message=payload.get("message") if type(payload) is dict else None
+                    # The known rule-violation category only, never raw message.
+                    # A generic forbidden/validation failure is not proof.
+                    if type(message) is str and (message.startswith("Repository rule violations found") or message.startswith("GH013: Repository rule violations found")):
+                        category="REPOSITORY_RULE_VIOLATION"
+            except (ValueError,AttributeError,OSError):pass
+            finally:err.close()
+            return status,{"category":category}
+    def repository_id(self):
+        status,obj=self.call("GET","");need(status==200 and type(obj["id"]) is int);return str(obj["id"])
+    def read_policy(self,rule):
+        need(type(rule) is int and rule>0)
+        status,obj=self.call("GET","/rulesets/"+str(rule));need(status==200)
+        return obj
+    def read_commit(self,sha):
+        need(type(sha) is str and HEX40.fullmatch(sha))
+        return self.call("GET","/git/commits/"+sha)
+    def read_ref(self,ref):return self.call("GET",api_path(ref))
+    def create_ref(self,ref,commit):return self.call("POST","/git/refs",dict(ref=ref,sha=commit))
+    def probe_update(self,commit):
+        return self.call("PATCH",write_path(PROBE),dict(sha=commit,force=True))
+    def probe_delete(self):return self.call("DELETE",write_path(PROBE))
+
+def policy_probe(policy,rule,ui_digest):
+    # Lower-privilege token may omit bypass list. Only independent, separately
+    # pinned owner governance evidence can cover omission, never a nonempty list.
+    need(type(ui_digest) is str and HEX64.fullmatch(ui_digest))
+    need(type(policy) is dict and policy.get("id")==rule and policy.get("target")=="tag" and policy.get("source_type")=="Repository" and policy.get("enforcement")=="active")
+    need("bypass_actors" not in policy or policy["bypass_actors"]==[])
+    need(policy.get("conditions")=={"ref_name":{"include":[PATTERN],"exclude":[]}})
+    rs=policy.get("rules");need(type(rs) is list and all(type(r) is dict for r in rs) and sorted(r.get("type") for r in rs)==["deletion","update"])
+    return "BYPASS_API_EXACT" if "bypass_actors" in policy else "BYPASS_UI_PIN_REQUIRED"
+def proof_probe(backend,repo_id,rule,ui_digest,commit,other):
+    need(type(rule) is int and rule>0 and HEX40.fullmatch(commit) and HEX40.fullmatch(other) and commit!=other)
+    need(backend.repository_id()==repo_id)
+    mode=policy_probe(backend.read_policy(rule),rule,ui_digest)
+    for sha in (commit,other):
+        status,obj=backend.read_commit(sha);need(status==200 and type(obj) is dict and obj.get("sha")==sha)
+    status,obj=backend.create_ref(PROBE,commit);need(status==201);_ref(obj,PROBE,commit)
+    status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,commit)
+    status,_=backend.create_ref(PROBE,commit);need(status in {409,422})
+    # Both writes target only the dedicated probe ref. No cleanup allowed.
+    status,err=backend.probe_update(other);need(status in {403,422} and err=={"category":"REPOSITORY_RULE_VIOLATION"})
+    status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,commit)
+    status,err=backend.probe_delete();need(status in {403,422} and err=={"category":"REPOSITORY_RULE_VIOLATION"})
+    status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,commit)
+    need(policy_probe(backend.read_policy(rule),rule,ui_digest)==mode)
+    return mode
+
+def main():
+    # Optional nonsecret probe entry only. No real reservation CLI/send.
+    import owner_signing as sign
+    token=os.environ.pop("GITHUB_TOKEN",None)
+    try:
+        need(len(__import__("sys").argv)==2 and __import__("sys").argv[1]=="probe")
+        sign.source_gate()
+        e=os.environ;need(e.get("RESERVATION_PROBE_ENABLED")=="true" and re.fullmatch("[1-9][0-9]*",e["GITHUB_RUN_ID"]))
+        rule=e["RESERVATION_RULESET_ID"];need(re.fullmatch("[1-9][0-9]*",rule))
+        need(e["RESERVATION_PROBE_COMMIT"]==e["GITHUB_SHA"])
+        m=proof_probe(GitHub(e["GITHUB_REPOSITORY"],token),e["GITHUB_REPOSITORY_ID"],int(rule),e["RESERVATION_POLICY_UI_SHA256"],e["GITHUB_SHA"],e["RESERVATION_PROBE_OTHER_COMMIT"])
+        print("RESERVATION_PROBE_CREATE_DUPLICATE_UPDATE_DELETE_PASS "+m,flush=True);return 0
+    except BaseException:
+        print("RESERVATION_PROBE_REJECTED_NO_RETRY",flush=True);return 2
+if __name__=="__main__":raise SystemExit(main())
