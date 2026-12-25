@@ -46,7 +46,7 @@ opts=g.export_options(q,leaf);ck("strict local internal export",opts["destinatio
 info={"CFBundleDisplayName":"たまみるカメラ","CFBundleIdentifier":q["bundle"],"CFBundleShortVersionString":q["version"],"CFBundleVersion":q["build"],"DTPlatformName":"iphoneos","CFBundleSupportedPlatforms":["iPhoneOS"],"MinimumOSVersion":"17.0","UIDeviceFamily":[1],"NSCameraUsageDescription":"synthetic"}
 for k,val in [("CFBundleDisplayName","other"),("CFBundleIdentifier","other"),("CFBundleVersion","2"),("DTPlatformName","iphonesimulator")]:deny("signed app info mismatch",lambda k=k,val=val:g.signed_info(dict(info,**{k:val}),q))
 # Fake command runner creates opaque synthetic files, exercises product orchestration and cleanup.
-def scenario(fault):
+def scenario(fault,archive_gate=None):
     with tempfile.TemporaryDirectory() as td:
         w=pathlib.Path(td)/"work";w.mkdir();home=pathlib.Path(td)/"home";home.mkdir()
         target=home/"Library/Developer/Xcode/UserData/Provisioning Profiles"/(q["profile_uuid"]+".mobileprovision")
@@ -60,11 +60,22 @@ def scenario(fault):
                 if cmd[:3]==["security","cms","-D"]:return plistlib.dumps(p)
                 if cmd==["security","list-keychains","-d","user"]:return b'"/original.keychain"\n'
                 if cmd[:2]==["security","find-identity"]:return ('  1) '+leaf+' "iPhone Distribution: Synthetic"\n     1 valid identities found\n').encode()
-                if cmd[:2]==["security","import"] and fault=="import":raise g.Gate()
+                if cmd[:2]==["security","import"]:
+                    ck("single explicit pkcs12 import format",cmd[cmd.index("-f")+1]=="pkcs12")
+                    if fault=="import":raise g.Gate()
                 if cmd[:2]==["xcodebuild","archive"]:
                     ck("archive only manual production settings",all(x in cmd for x in ["CODE_SIGNING_ALLOWED=YES","CODE_SIGN_STYLE=Manual","PRODUCT_BUNDLE_IDENTIFIER="+q["bundle"],"PROVISIONING_PROFILE_SPECIFIER="+q["profile_uuid"]]))
                     if fault=="archive":raise g.Gate()
+                    a=pathlib.Path(cmd[cmd.index("-archivePath")+1])
+                    a.mkdir()
+                    (a/"Info.plist").write_bytes(b"synthetic archive only")
+                    aa=a/"Products/Applications/TamamiruCaptureTest.app";aa.mkdir(parents=True)
+                    (aa/"Info.plist").write_bytes(plistlib.dumps(dict(info,CFBundleVersion="99") if fault=="archive-info" else info))
+                    (aa/"PrivacyInfo.xcprivacy").write_bytes((ROOT/"CaptureTest/PrivacyInfo.xcprivacy").read_bytes())
+                    (aa/"embedded.mobileprovision").write_bytes(raw)
                 if cmd[:2]==["xcodebuild","-exportArchive"]:
+                    if fault=="archive-mutation":
+                        a=pathlib.Path(cmd[cmd.index("-archivePath")+1]);(a/"Info.plist").write_bytes(b"changed")
                     d=pathlib.Path(cmd[cmd.index("-exportPath")+1]);d.mkdir()
                     with zipfile.ZipFile(d/"app.ipa","w") as z:z.writestr("Payload/mock","opaque")
                 if cmd[:3]==["ditto","-x","-k"]:
@@ -72,11 +83,22 @@ def scenario(fault):
                     (a/"Info.plist").write_bytes(plistlib.dumps(info))
                     (a/"PrivacyInfo.xcprivacy").write_bytes((ROOT/"CaptureTest/PrivacyInfo.xcprivacy").read_bytes())
                     (a/"embedded.mobileprovision").write_bytes(raw+b"x" if fault=="embedded" else raw)
-                if cmd[:3]==["codesign","-d","--entitlements"]:return plistlib.dumps(profile_ent if fault=="entitlement" else ent)
-                if cmd[:2]==["codesign","-d"] and cmd[2].startswith("--extract-certificates="):pathlib.Path(cmd[2].split("=",1)[1]+"0").write_bytes(b"other" if fault=="leaf" else der)
+                if cmd[:3]==["codesign","-d","--entitlements"]:return plistlib.dumps(profile_ent if fault=="entitlement" and "extracted" in cmd[-1] else ent)
+                if cmd[:2]==["codesign","-d"] and cmd[2].startswith("--extract-certificates="):pathlib.Path(cmd[2].split("=",1)[1]+"0").write_bytes(b"other" if fault=="leaf" and "extracted" in cmd[-1] else der)
                 if cmd[:2]==["security","delete-keychain"] and fault=="cleanup":raise g.Gate()
                 return b""
-        if fault:deny("orchestration fail "+fault,lambda:g.sign(Fake(),q,raw,b"synthetic p12","synthetic pw",w,home))
+        if archive_gate is not None:
+            from archive_gate import Reject
+            if fault:
+                try:g.sign(Fake(),q,raw,b"synthetic p12","synthetic pw",w,home,archive_gate=archive_gate)
+                except (g.Gate,Reject):ck("integrated refusal "+fault,True)
+                else:raise AssertionError("unexpected integrated pass")
+            else:
+                g.sign(Fake(),q,raw,b"synthetic p12","synthetic pw",w,home,archive_gate=archive_gate)
+                ck("integrated local verification then proposal",archive_gate.local_proposal["state"]=="DIRECT_UPLOAD_TEMPLATE_NO_EXECUTOR")
+            ck("single archive "+str(fault),sum(c[0][:2]==["xcodebuild","archive"] for c in calls)==1)
+            ck("local export no more than once "+str(fault),sum(c[0][:2]==["xcodebuild","-exportArchive"] for c in calls)<=1 and (fault is not None or sum(c[0][:2]==["xcodebuild","-exportArchive"] for c in calls)==1))
+        elif fault:deny("orchestration fail "+fault,lambda:g.sign(Fake(),q,raw,b"synthetic p12","synthetic pw",w,home))
         else:g.sign(Fake(),q,raw,b"synthetic p12","synthetic pw",w,home);ck("local signed validation model",True)
         ck("profile cleaned "+str(fault),not target.exists())
         ck("keychain restore/delete attempted "+str(fault),any(c[0][:5]==["security","list-keychains","-d","user","-s"] and c[1] for c in calls) and any(c[0][:2]==["security","delete-keychain"] and c[1] for c in calls))
