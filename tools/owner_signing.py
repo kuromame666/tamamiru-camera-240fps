@@ -142,7 +142,7 @@ def identity(text,leaf):
     need(match is not None and match[1]==leaf and bool(match[2].split(": ",1)[1].strip()))
 class Runner:
     def __init__(self,seconds=540):self.end=time.monotonic()+seconds
-    def call(self,cmd,cleanup=False):
+    def call(self,cmd,cleanup=False,strict_stderr=False):
         budget=15 if cleanup else self.end-time.monotonic()
         need(budget>0)
         proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -155,7 +155,7 @@ class Runner:
         if cmd==["xcodebuild","-help"]:return output+error
         if cmd[:2]==["security","import"] and proc.returncode!=0:
             raise ImportGate(import_class(error))
-        need(proc.returncode==0)
+        need(proc.returncode==0 and (not strict_stderr or not error))
         return output
     def probe_p12(self,path,password):
         # Diagnostic only after failed import. Never writes/exports private keys,
@@ -214,7 +214,7 @@ def sign(r,q,raw,p12,password,w,home,diag=None):
         switched=True;r.call(["security","list-keychains","-d","user","-s",str(key)])
         mark(diag,"P12_IMPORT")
         try:
-            r.call(["security","import",str(pk),"-k",str(key),"-P",password,"-T","/usr/bin/codesign","-T","/usr/bin/security"])
+            r.call(["security","import",str(pk),"-f","pkcs12","-k",str(key),"-P",password,"-T","/usr/bin/codesign","-T","/usr/bin/security"])
         except ImportGate as e:
             if diag is not None:
                 diag.import_category=e.category

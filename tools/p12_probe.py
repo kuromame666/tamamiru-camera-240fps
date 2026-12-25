@@ -66,7 +66,7 @@ def parser_read(binary,w,data,password,identity):
             g.need((proc.returncode==0)==ok)
     finally:path.unlink(missing_ok=True)
 
-def check(r,w,rounds,wrong=False,*,data=None,password=None,explicit=False):
+def check(r,w,rounds,wrong=False,*,data=None,password=None,explicit=False,inspector=None):
     password=password or secrets.token_hex(24);key_password=secrets.token_urlsafe(32)
     p=w/"dummy.p12";p.write_bytes(generate(rounds,password) if data is None else data)
     key=w/"temporary.keychain-db"
@@ -77,10 +77,18 @@ def check(r,w,rounds,wrong=False,*,data=None,password=None,explicit=False):
         r.call(["security","set-keychain-settings","-lut","3600",str(key)])
         r.call(["security","unlock-keychain","-p",key_password,str(key)])
         switched=True;r.call(["security","list-keychains","-d","user","-s",str(key)])
+        if inspector is not None:
+            g.need(r.call([str(inspector),str(key)],strict_stderr=True)==b"KEYCHAIN_EMPTY\n")
         try:
             r.call(["security","import",str(p),*(["-f","pkcs12"] if explicit else []),"-k",str(key),"-P",("0"*48 if password!="0"*48 else "1"*48) if wrong else password,"-T","/usr/bin/codesign","-T","/usr/bin/security"])
             result="IMPORT_PASS"
         except g.ImportGate as e:result=e.category
+        if inspector is not None:
+            # Nonzero security import has already been captured by ImportGate.
+            # Prove a failed import left no key/cert/identity; positive controls
+            # must prove the same inspector can actually detect all four classes.
+            expected=b"KEYCHAIN_DUMMY_PRESENT\n" if result=="IMPORT_PASS" else b"KEYCHAIN_EMPTY\n"
+            g.need(r.call([str(inspector),str(key)],strict_stderr=True)==expected)
     finally:
         for condition,cmd in [(switched,["security","list-keychains","-d","user","-s",*original]),(created,["security","delete-keychain",str(key)])]:
             if condition:
@@ -96,6 +104,8 @@ def main():
         r=g.Runner(90)
         with tempfile.TemporaryDirectory(prefix="container-probe-") as td:
             root=pathlib.Path(td)
+            inspector=root/"probe-keychain"
+            r.call(["xcrun","--sdk","macosx","clang",str(pathlib.Path(__file__).with_name("probe_keychain.c")),"-framework","Security","-framework","CoreFoundation","-o",str(inspector)])
             identity=make_dummy();password=secrets.token_hex(24)
             binary=openssl_three()
             version=subprocess.run([binary,"version"],capture_output=True,timeout=10)
@@ -116,18 +126,20 @@ def main():
                 ("PY_HIGH_WRONG_EXPLICIT",py_high,True,True),
             ):
                 w=root/label;w.mkdir()
-                v=check(r,w,2048,wrong,data=data,password=password,explicit=explicit)
+                v=check(r,w,2048,wrong,data=data,password=password,explicit=explicit,inspector=inspector)
                 g.need(v in set(g.IMPORT_CLASSES.values())|{"IMPORT_PASS","UNKNOWN","UNAVAILABLE"})
                 results.append((label,v))
         for label,v in results:print("CONTAINER_PROBE_"+label+"="+v)
-        # Proof-only run: owner-signing must never execute even if the
-        # exact high-KDF explicit import and negative control pass.
         status=dict(results)
         g.need(all(status[k]=="IMPORT_PASS" for k in ("PY_LOW_EXPLICIT","PY_HIGH_EXPLICIT","CLI_EXPLICIT"))
             and all(status[k] not in {"UNKNOWN","UNAVAILABLE"} for k in ("PY_HIGH_AUTO","CLI_AUTO"))
-            and status["PY_HIGH_WRONG_EXPLICIT"] in {"MAC_FAILURE","AUTH_FAILURE"})
-        print("CONTAINER_EXPLICIT_PROOF_PASS_SIGN_DISABLED")
-        return 2
+            and status["PY_HIGH_WRONG_EXPLICIT"] in set(g.IMPORT_CLASSES.values())|{"UNKNOWN"})
+        # The wrong case only reaches this point if security import failed and
+        # the native inspector found all four classes absent; parser wrong also
+        # rejected above. A wrong-password success cannot pass.
+        print("CONTAINER_WRONG_IMPORT_REJECTED_EMPTY")
+        print("CONTAINER_PROBE_PASS")
+        return 0
     except BaseException:
-        print("CONTAINER_EXPLICIT_PROOF_UNCONFIRMED_SIGN_DISABLED");return 2
+        print("CONTAINER_PROBE_UNCONFIRMED");return 2
 if __name__=="__main__":sys.exit(main())
