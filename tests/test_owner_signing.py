@@ -48,7 +48,7 @@ for k,val in [("CFBundleDisplayName","other"),("CFBundleIdentifier","other"),("C
 # Fake command runner creates opaque synthetic files, exercises product orchestration and cleanup.
 def scenario(fault,archive_gate=None):
     with tempfile.TemporaryDirectory() as td:
-        w=pathlib.Path(td)/"work";w.mkdir();home=pathlib.Path(td)/"home";home.mkdir()
+        root=g.canonical_created_temp(td);w=root/"work";w.mkdir();home=root/"home";home.mkdir()
         target=home/"Library/Developer/Xcode/UserData/Provisioning Profiles"/(q["profile_uuid"]+".mobileprovision")
         calls=[]
         class Fake:

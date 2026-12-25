@@ -101,3 +101,31 @@ proof={k:True for k in ("native_archive_metadata_verified","native_archive_signa
 for field in proof:
  deny(lambda:issue_operational({}, {}, (),dict(proof,**{field:False})))
 print("LIVE_ISSUANCE_PROOF_REJECT_PASS 7 checks")
+
+# Reproduce macOS ancestor alias without needing Darwin. The freshly created
+# root alone is canonicalized; a supplied archive path/child symlink is rejected.
+import tempfile
+from archive_gate import fingerprint
+with tempfile.TemporaryDirectory() as outer:
+ root=sign.canonical_created_temp(outer);real=root/"real";real.mkdir();alias=root/"alias";alias.symlink_to(real,target_is_directory=True)
+ with tempfile.TemporaryDirectory(dir=alias) as td:
+  raw=pathlib.Path(td);assert raw.resolve()!=raw
+  canonical=sign.canonical_created_temp(raw);ck(canonical==raw.resolve())
+  a=canonical/"archive";a.mkdir();(a/"file").write_bytes(b"dummy")
+  ck(isinstance(fingerprint(a),str));deny(lambda:fingerprint(raw/"archive"))
+  (a/"child-link").symlink_to(a/"file");deny(lambda:fingerprint(a))
+ link=root/"root-link";link.symlink_to(real,target_is_directory=True);deny(lambda:sign.canonical_created_temp(link))
+ # Run real sign fake commands and upload hook under aliased TMPDIR.
+ db=items();r=Runner("XCODE_EXIT_FAILURE")
+ with m.patch.object(tempfile,"tempdir",str(alias)),m.patch("xcode_help_probe.run",return_value=0):
+  gate=make_gate(e,inp(c),q,lambda:int(time.time()),lambda url,jwt:copy.deepcopy(db[team_adapter.urllib.parse.urlsplit(url).path]),r)
+  ns["scenario"](None,gate)
+ ck(len(r.calls)==1)
+print("CANONICAL_TEMP_ALIAS_PC_PASS 6 checks")
+# Actual production CLI temp creation under a symlinked ancestor: native signer
+# is mocked only to inspect trusted root passed to it, with no service calls.
+with tempfile.TemporaryDirectory() as outer:
+ canonical=sign.canonical_created_temp(outer);real=canonical/"real";real.mkdir();alias=canonical/"alias";alias.symlink_to(real,target_is_directory=True)
+ with m.patch.object(tempfile,"tempdir",str(alias)),m.patch.dict(os.environ,dict(e,**ns["inputs"]),clear=True),m.patch.object(sign,"source_gate"),m.patch.object(sign,"sign") as sg,m.patch.object(sys,"argv",["owner_signing.py","sign"]),m.patch("signal.signal"),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+  ck(sign.main()==0);root=sg.call_args.args[5];ck(root.is_absolute() and root.resolve()==root and root.parent==real)
+print("CLI_CANONICAL_TEMP_ALIAS_PC_PASS 2 checks")
