@@ -124,10 +124,11 @@ print(f"BUILD2_ISOLATED_PC_PASS {n} checks {time.perf_counter()-t0:.6f}s")
 import build2_live as live,github_reservation as gh
 from persistent import MODE_UPLOAD
 import os,runpy
-env.update(GITHUB_REPOSITORY="owner/repo",ASC_RUN_MODE=MODE_UPLOAD,ASC_APPROVED_MODE=MODE_UPLOAD,ASC_APPROVED_RUN_ID="123",ASC_APPROVED_COMMIT=e["commit"],ASC_APPROVED_VERSION="0.1.0",ASC_APPROVED_BUILD="2",ASC_RUN_APPROVAL_SHA256="d"*64,ASC_APPROVED_AT=str(now-10),ASC_APPROVED_UNTIL=str(now+100),ASC_EXCLUSIVE_OPERATION_REVIEWED="true",ASC_NO_REPIN_OR_RESEND="true",RESERVATION_BUILD2_ENABLED="true",RESERVATION_BUILD2_COMMIT=e["commit"],RESERVATION_BUILD2_APPROVAL_SHA256=record["new_number_approval_sha256"],RESERVATION_RULESET_ID="4",RESERVATION_POLICY_UI_SHA256=pins["governance_evidence_sha256"],RESERVATION_PROBE_COMMIT="c"*40,RESERVATION_PROBE_EVIDENCE_SHA256="a"*64,RESERVATION_PROBE_VERIFIED="true",RESERVATION_OLD_SEED_COMMIT=pins["old_seed_commit"],RESERVATION_RECEIPT_STATE="NEW_REF_CONFIRMED",RESERVATION_RECEIPT_REF=b.REF2,RESERVATION_RECEIPT_COMMIT=e["commit"],RESERVATION_RECEIPT_RUN="123",RESERVATION_RECEIPT_ATTEMPT="1",ASC_OWNER_UI_REVIEWED="true",ASC_NEW_NUMBER_EXCLUSIVE_APPROVED="true",ASC_OWNER_UI_EVIDENCE_SHA256=record["ui_group_evidence_sha256"],ASC_OWNER_UI_CONTRACT_SHA256=b.digest(record),ASC_OWNER_UI_OBSERVED_AT=str(record["observed_at"]))
+env.update(GITHUB_REPOSITORY="owner/repo",ASC_RUN_MODE=MODE_UPLOAD,ASC_APPROVED_MODE=MODE_UPLOAD,ASC_APPROVED_RUN_ID="123",ASC_APPROVED_COMMIT=e["commit"],ASC_APPROVED_VERSION="0.1.0",ASC_APPROVED_BUILD="2",ASC_RUN_APPROVAL_SHA256="d"*64,ASC_APPROVED_AT=str(now-10),ASC_APPROVED_UNTIL=str(now+100),ASC_EXCLUSIVE_OPERATION_REVIEWED="true",ASC_NO_REPIN_OR_RESEND="true",RESERVATION_BUILD2_ENABLED="true",RESERVATION_BUILD2_COMMIT=e["commit"],RESERVATION_BUILD2_APPROVAL_SHA256=record["new_number_approval_sha256"],RESERVATION_RULESET_ID="4",RESERVATION_POLICY_UI_SHA256=pins["governance_evidence_sha256"],RESERVATION_PROBE_COMMIT="c"*40,RESERVATION_PROBE_EVIDENCE_SHA256="a"*64,RESERVATION_PROBE_VERIFIED="true",RESERVATION_OLD_SEED_COMMIT=e["commit"],RESERVATION_OLD_SEED_HISTORICAL_COMMIT=pins["old_seed_commit"],RESERVATION_RECEIPT_STATE="NEW_REF_CONFIRMED",RESERVATION_RECEIPT_REF=b.REF2,RESERVATION_RECEIPT_COMMIT=e["commit"],RESERVATION_RECEIPT_RUN="123",RESERVATION_RECEIPT_ATTEMPT="1",ASC_OWNER_UI_REVIEWED="true",ASC_NEW_NUMBER_EXCLUSIVE_APPROVED="true",ASC_OWNER_UI_EVIDENCE_SHA256=record["ui_group_evidence_sha256"],ASC_OWNER_UI_CONTRACT_SHA256=b.digest(record),ASC_OWNER_UI_OBSERVED_AT=str(record["observed_at"]))
+env["RESERVATION_OLD_SEED_BINDING_SHA256"]=gh.seed_binding(env,env["RESERVATION_OLD_SEED_COMMIT"],env["RESERVATION_OLD_SEED_HISTORICAL_COMMIT"])
 class LiveBackend(Backend):
  def __init__(self,mode="none"):
-  super().__init__(mode);self.refs[gh.PROBE]=env["RESERVATION_PROBE_COMMIT"]
+  super().__init__(mode);self.refs[gh.PROBE]=env["RESERVATION_PROBE_COMMIT"];self.refs[b.REF1]=env["RESERVATION_OLD_SEED_COMMIT"]
  def read_commit(self,sha):return 200,{"sha":sha}
  def read_policy(self,k):
   p=super().read_policy(k)
@@ -135,12 +136,14 @@ class LiveBackend(Backend):
   return p
 # First run seeds the historical exact commit, then a new build ref.
 missing=LiveBackend("omitted");del missing.refs[b.REF1]
-ck(gh.actual_reserve(env,missing)["ref"]==b.REF2 and missing.refs[b.REF1]==pins["old_seed_commit"] and missing.creates==2)
+ck(gh.actual_reserve(env,missing)["ref"]==b.REF2 and missing.refs[b.REF1]==env["RESERVATION_OLD_SEED_COMMIT"] and missing.creates==2)
 deny(lambda:gh.actual_reserve(env,missing));ck(missing.creates==3)
 for mode in ("ambiguous","changed"):
  x=LiveBackend(mode)
  if mode=="ambiguous":del x.refs[b.REF1]
  deny(lambda x=x:gh.actual_reserve(env,x));ck(b.REF2 not in x.refs)
+badenv=dict(env,RESERVATION_OLD_SEED_COMMIT="e"*40);badenv["RESERVATION_OLD_SEED_BINDING_SHA256"]=gh.seed_binding(badenv,"e"*40,env["RESERVATION_OLD_SEED_HISTORICAL_COMMIT"])
+badseed=LiveBackend();del badseed.refs[b.REF1];deny(lambda:gh.actual_reserve(badenv,badseed));ck(badseed.creates==0)
 bad=LiveBackend();bad.refs[b.REF1]="e"*40
 deny(lambda:gh.actual_reserve(env,bad));ck(bad.creates==0)
 # Concurrent reservations: atomic backend create, no second sender authority.
@@ -160,7 +163,7 @@ for seeded in (True,False):
   try:return gh.actual_reserve(env,x)["reservation"]
   except Reject:return "REJECTED"
  with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(lambda _:work(),range(2)))
- ck(sorted(results)==["NEW_REF_CONFIRMED","REJECTED"] and x.refs[b.REF1]==pins["old_seed_commit"] and x.refs[b.REF2]==e["commit"])
+ ck(sorted(results)==["NEW_REF_CONFIRMED","REJECTED"] and x.refs[b.REF1]==env["RESERVATION_OLD_SEED_COMMIT"] and x.refs[b.REF2]==e["commit"])
 bb=LiveBackend("omitted")
 ck(live.receipt(env)["run_id"]=="123")
 ck(gh.actual_reserve(env,bb)["ref"]==b.REF2)
@@ -208,4 +211,24 @@ for dbg,result in (("0",0),("1",1)):
  if result==0:
   lines=rr.stdout.splitlines();ck(len(lines)==5 and lines[0].startswith("::add-mask::CANARY_DUMMY_RAW_") and lines[1].startswith("::add-mask::CANARY_DUMMY_DERIVED_") and lines[2]=="MASK_CANARY_RAW="+lines[0].split("::add-mask::",1)[1] and lines[3]=="MASK_CANARY_DERIVED="+lines[1].split("::add-mask::",1)[1] and lines[4]=="MASK_CANARY_DONE")
  else:ck(not rr.stdout)
+unseeded=LiveBackend();del unseeded.refs[b.REF1]
+with contextlib.redirect_stdout(io.StringIO()) as out:
+ gh.diagnose_read_only(env,unseeded,mark=gh.Stage())
+ck(unseeded.creates==0 and "REF1_READ ABSENT" in out.getvalue() and "REF2_READ ABSENT" in out.getvalue())
+with contextlib.redirect_stdout(io.StringIO()):
+ deny(lambda:gh.diagnose_read_only(dict(env,RESERVATION_OLD_SEED_BINDING_SHA256="0"*64),unseeded))
+ck(unseeded.creates==0)
+used=LiveBackend();used.refs[b.REF2]=e["commit"]
+with contextlib.redirect_stdout(io.StringIO()) as out:
+ deny(lambda:gh.diagnose_read_only(env,used))
+ck(used.creates==0 and "REF2_READ EXACT_PRESENT" in out.getvalue())
+launcher=ROOT/"tools/reservation_diagnostic_entry.py"
+for aa,val in ((["diagnose"],0),([],2),(["reserve"],2)):
+ with patch.object(sys,"argv",[str(launcher)]+aa),patch("github_reservation.diagnostic_main",return_value=0) as dd:
+  try:runpy.run_path(str(launcher),run_name="__main__")
+  except SystemExit as x:ck(x.code==val and dd.called==(val==0))
+  else:raise AssertionError("launcher did not exit")
+dw=(ROOT/".github/workflows/reservation-diagnostic.yml").read_text()
+ck("contents: write" not in dw and "secrets." not in dw and "tools/reservation_diagnostic_entry.py diagnose" in dw)
+ck("tools/reservation_diagnostic_entry.py diagnose" in verify and "contents: write" not in verify)
 print(f"BUILD2_LIVE_WIRING_PC_PASS {n} total checks {time.perf_counter()-t0:.6f}s")

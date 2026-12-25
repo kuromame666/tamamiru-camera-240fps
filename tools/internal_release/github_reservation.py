@@ -1,5 +1,5 @@
 """Narrow GitHub REST adapter: no Apple access; public ref metadata only."""
-import json,os,re,ssl,urllib.error,urllib.parse,urllib.request
+import json,os,re,ssl,urllib.error,urllib.parse,urllib.request,hashlib
 from upload_policy_model import need
 REF1="refs/tags/camera-consumed-v0.1.0-b1"
 REF2="refs/tags/camera-consumed-v0.1.0-b2"
@@ -19,8 +19,8 @@ def write_path(ref):
     need(ref==PROBE)
     return "/git/refs/"+ref[len("refs/"):]
 class GitHub:
-    def __init__(self,repo,token,*,purpose="probe"):
-        need(purpose in {"probe","reservation","read"});self.purpose=purpose
+    def __init__(self,repo,token,*,purpose="probe",observe=None):
+        need(purpose in {"probe","reservation","read"});self.purpose=purpose;self.observe=observe
         need(type(repo) is str and re.fullmatch("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo))
         need(type(token) is str and 0<len(token)<=4096 and "\n" not in token and "\r" not in token)
         self.base="https://api.github.com/repos/"+repo;self.token=token
@@ -41,7 +41,9 @@ class GitHub:
                     out={}
                     for k,v in pairs:need(k not in out);out[k]=v
                     return out
-                return res.status,json.loads(raw,object_pairs_hook=unique) if raw else {}
+                obj=json.loads(raw,object_pairs_hook=unique) if raw else {}
+                self.report_http(method,path,body,res.status,"OK")
+                return res.status,obj
         except urllib.error.HTTPError as err:
             # Errors are deliberately not printed, parsed, or returned raw.
             status=err.code
@@ -57,7 +59,18 @@ class GitHub:
                         category="REPOSITORY_RULE_VIOLATION"
             except (ValueError,AttributeError,OSError):pass
             finally:err.close()
+            self.report_http(method,path,body,status,category)
             return status,{"category":category}
+    def report_http(self,method,path,body,status,category):
+        if self.observe is None:return
+        labels={"":"REPOSITORY",api_path(REF1):"REF1",api_path(REF2):"REF2",api_path(PROBE):"PROBE_REF",write_path(PROBE):"PROBE_REF"}
+        label=labels.get(path)
+        if path.startswith("/rulesets/"):label="RULESET"
+        elif path.startswith("/git/commits/"):label="COMMIT"
+        elif path=="/git/refs":
+            label={REF1:"REF1",REF2:"REF2",PROBE:"PROBE_REF"}.get(body.get("ref"))
+        need(label in {"REPOSITORY","RULESET","COMMIT","REF1","REF2","PROBE_REF"} and type(status) is int and 100<=status<=599 and category in {"OK","UNKNOWN","REPOSITORY_RULE_VIOLATION"})
+        self.observe(method,label,status,category)
     def repository_id(self):
         status,obj=self.call("GET","");need(status==200 and type(obj["id"]) is int);return str(obj["id"])
     def read_policy(self,rule):
@@ -101,7 +114,12 @@ def proof_probe(backend,repo_id,rule,ui_digest,commit,other):
 
 def get(env,k,pattern):
     v=env.get(k);need(type(v) is str and re.fullmatch(pattern,v));return v
-def shared(env,backend,*,require_seed=True):
+def seed_binding(env,record_commit,historical_commit):
+    need(record_commit!=historical_commit)
+    o={"schema":"camera-build1-consumed-record-v1","repository_id":env["GITHUB_REPOSITORY_ID"],"version":"0.1.0","build":"1","historical_commit":historical_commit,"record_commit":record_commit,"approval_sha256":env["RESERVATION_BUILD2_APPROVAL_SHA256"]}
+    return hashlib.sha256(json.dumps(o,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")).hexdigest()
+def shared(env,backend,*,require_seed=True,mark=lambda stage:None):
+    mark("PINS")
     import owner_signing as sign
     sign.guard(env)
     need(env.get("RESERVATION_BUILD2_ENABLED")=="true")
@@ -112,51 +130,96 @@ def shared(env,backend,*,require_seed=True):
     probe=get(env,"RESERVATION_PROBE_COMMIT","[0-9a-f]{40}")
     need(get(env,"RESERVATION_PROBE_EVIDENCE_SHA256","[0-9a-f]{64}"))
     need(env.get("RESERVATION_PROBE_VERIFIED")=="true")
-    need(backend.repository_id()==env["GITHUB_REPOSITORY_ID"])
-    policy_probe(backend.read_policy(rule),rule,ui)
-    status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,probe)
+    mark("REPOSITORY");need(backend.repository_id()==env["GITHUB_REPOSITORY_ID"])
+    mark("RULESET");policy_probe(backend.read_policy(rule),rule,ui)
+    mark("PROBE_REF");status,obj=backend.read_ref(PROBE);need(status==200);_ref(obj,PROBE,probe)
     seed=get(env,"RESERVATION_OLD_SEED_COMMIT","[0-9a-f]{40}")
+    historical=get(env,"RESERVATION_OLD_SEED_HISTORICAL_COMMIT","[0-9a-f]{40}")
+    binding=seed_binding(env,seed,historical)
+    need(get(env,"RESERVATION_OLD_SEED_BINDING_SHA256","[0-9a-f]{64}")==binding)
+    mark("HISTORICAL_COMMIT");status,obj=backend.read_commit(historical);need(status==200 and type(obj) is dict and obj.get("sha")==historical)
     if require_seed:
-        status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
+        mark("REF1_READ");status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
     return rule,ui,seed
 
-def actual_reserve(env,backend):
+def actual_reserve(env,backend,mark=lambda stage:None):
     # Only a dedicated owner-dispatched, non-secret Linux job may call this.
-    rule,ui,seed=shared(env,backend,require_seed=False)
+    rule,ui,seed=shared(env,backend,require_seed=False,mark=mark)
     run=get(env,"GITHUB_RUN_ID","[1-9][0-9]*")
     import owner_signing as sign
-    need(sign.read(sign.ROOT/"CaptureTest/Info.plist")["CFBundleVersion"]=="2")
+    mark("SOURCE_VERSION");need(sign.read(sign.ROOT/"CaptureTest/Info.plist")["CFBundleVersion"]=="2")
     commit=env["GITHUB_SHA"]
-    for sha in (seed,commit):
-        status,obj=backend.read_commit(sha);need(status==200 and type(obj) is dict and obj.get("sha")==sha)
+    for stage,sha in (("OLD_COMMIT",seed),("NEW_COMMIT",commit)):
+        mark(stage);status,obj=backend.read_commit(sha);need(status==200 and type(obj) is dict and obj.get("sha")==sha)
     # Old ambiguous build1 is permanently consumed, exact historical source pin.
     # A missing seed alone may be created; an existing exact seed is accepted.
-    status,obj=backend.read_ref(REF1)
+    mark("REF1_READ");status,obj=backend.read_ref(REF1)
     if status==404:
-        status,obj=backend.create_ref(REF1,seed);need(status==201);_ref(obj,REF1,seed)
-        status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
+        need(seed==commit) # New seed must reference the reviewed current main, not historical source.
+        mark("REF1_CREATE");status,obj=backend.create_ref(REF1,seed);need(status==201);_ref(obj,REF1,seed)
+        mark("REF1_READBACK");status,obj=backend.read_ref(REF1);need(status==200);_ref(obj,REF1,seed)
     else:
         need(status==200);_ref(obj,REF1,seed)
-    policy_probe(backend.read_policy(rule),rule,ui)
-    status,obj=backend.create_ref(REF2,commit);need(status==201);_ref(obj,REF2,commit)
-    status,obj=backend.read_ref(REF2);need(status==200);_ref(obj,REF2,commit)
-    policy_probe(backend.read_policy(rule),rule,ui)
+    mark("PRE_REF2_RULESET");policy_probe(backend.read_policy(rule),rule,ui)
+    mark("REF2_CREATE");status,obj=backend.create_ref(REF2,commit);need(status==201);_ref(obj,REF2,commit)
+    mark("REF2_READBACK");status,obj=backend.read_ref(REF2);need(status==200);_ref(obj,REF2,commit)
+    mark("FINAL_RULESET");policy_probe(backend.read_policy(rule),rule,ui)
     return {"ref":REF2,"commit":commit,"run_id":run,"attempt":1,"reservation":"NEW_REF_CONFIRMED"}
 
+class Stage:
+    ALLOWED={"SOURCE_GUARD","PINS","REPOSITORY","RULESET","PROBE_REF","SOURCE_VERSION","HISTORICAL_COMMIT","OLD_COMMIT","NEW_COMMIT","REF1_READ","REF1_CREATE","REF1_READBACK","PRE_REF2_RULESET","REF2_READ","REF2_CREATE","REF2_READBACK","FINAL_RULESET","OUTPUT"}
+    def __init__(self):self.stage="SOURCE_GUARD"
+    def __call__(self,stage):
+        need(stage in self.ALLOWED);self.stage=stage
+        print("RESERVATION_STAGE "+stage,flush=True)
+def http_marker(method,label,status,category):
+    need(method in {"GET","POST","PATCH","DELETE"} and label in {"REPOSITORY","RULESET","COMMIT","REF1","REF2","PROBE_REF"} and type(status) is int and 100<=status<=599 and category in {"OK","UNKNOWN","REPOSITORY_RULE_VIOLATION"})
+    print("RESERVATION_HTTP "+method+" "+label+" "+str(status)+" "+category,flush=True)
+def diagnose_read_only(env,backend,mark=lambda stage:None,*,require_unreserved=True):
+    # Same pins/policy and real REST paths as reservation; no write methods.
+    rule,ui,seed=shared(env,backend,require_seed=False,mark=mark)
+    mark("SOURCE_VERSION")
+    import owner_signing as sign
+    need(sign.read(sign.ROOT/"CaptureTest/Info.plist")["CFBundleVersion"]=="2")
+    for stage,sha in (("OLD_COMMIT",seed),("NEW_COMMIT",env["GITHUB_SHA"])):
+        mark(stage);status,obj=backend.read_commit(sha);need(status==200 and type(obj) is dict and obj.get("sha")==sha)
+    for stage,ref,sha in (("REF1_READ",REF1,seed),("REF2_READ",REF2,env["GITHUB_SHA"])):
+        mark(stage);status,obj=backend.read_ref(ref)
+        if status==404:print("RESERVATION_READBACK "+stage+" ABSENT",flush=True)
+        elif status==200:
+            _ref(obj,ref,sha);print("RESERVATION_READBACK "+stage+" EXACT_PRESENT",flush=True)
+            need(not (require_unreserved and ref==REF2))
+        else:need(False)
+    mark("FINAL_RULESET");policy_probe(backend.read_policy(rule),rule,ui)
+    print("RESERVATION_READ_ONLY_PREFLIGHT_PASS_NO_WRITE",flush=True)
+def diagnostic_main():
+    import owner_signing as sign
+    tok=os.environ.pop("GITHUB_TOKEN",None)
+    mark=Stage();mark("SOURCE_GUARD")
+    try:
+        sign.source_gate()
+        need(not any(os.environ.get(k) for k in sign.SECRET_KEYS+("ASC_RELEASE_CREDENTIAL_B64",)))
+        need(os.environ.get("RESERVATION_DIAGNOSTIC_ONLY_APPROVED")=="true")
+        diagnose_read_only(os.environ,GitHub(os.environ["GITHUB_REPOSITORY"],tok,purpose="read",observe=http_marker),mark=mark)
+        return 0
+    except BaseException:
+        print("RESERVATION_READ_ONLY_PREFLIGHT_REJECTED stage="+mark.stage,flush=True);return 2
 def reserve_main():
     import owner_signing as sign
     tok=os.environ.pop("GITHUB_TOKEN",None)
+    mark=Stage();mark("SOURCE_GUARD")
     try:
         sign.source_gate()
         # No Apple or P12 material in this process.
         need(not any(os.environ.get(k) for k in sign.SECRET_KEYS+("ASC_RELEASE_CREDENTIAL_B64",)))
-        r=actual_reserve(os.environ,GitHub(os.environ["GITHUB_REPOSITORY"],tok,purpose="reservation"))
+        r=actual_reserve(os.environ,GitHub(os.environ["GITHUB_REPOSITORY"],tok,purpose="reservation",observe=http_marker),mark=mark)
         # GitHub-owned output file, fixed keys and public values exclusively.
+        mark("OUTPUT")
         with open(os.environ["GITHUB_OUTPUT"],"a",encoding="ascii") as out:
             for k,v in r.items():out.write(k+"="+str(v)+"\n")
         print("BUILD2_RESERVATION_NEW_REF_CONFIRMED_NO_UPLOAD",flush=True);return 0
     except BaseException:
-        print("BUILD2_RESERVATION_REJECTED_NO_RETRY",flush=True);return 2
+        print("BUILD2_RESERVATION_REJECTED_NO_RETRY stage="+mark.stage,flush=True);return 2
 
 def main():
     # Optional nonsecret probe entry only. No real reservation CLI/send.
