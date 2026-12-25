@@ -39,7 +39,7 @@ for run in ("123","124"):
  calls.clear()
  with patch("subprocess.Popen",side_effect=AssertionError("subprocess forbidden")),contextlib.redirect_stdout(io.StringIO()) as out:
   ck(p.diagnostic_only(ee,secret(),lambda:now,transport)==0)
- ck(len(calls)==6 and set(calls)==set(data) and out.getvalue()=="ASC_READ_ONLY_PREFLIGHT_PASS_NO_UPLOAD\n")
+ ck(len(calls)==6 and set(calls)==set(data) and out.getvalue().endswith("ASC_READ_ONLY_PREFLIGHT_PASS_NO_UPLOAD\n"))
 for k,v in [("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REF_PROTECTED","false"),("GITHUB_ACTOR","other"),("GITHUB_TRIGGERING_ACTOR","other"),("APPROVED_REPOSITORY_ID","99"),("ASC_APPROVED_RUN_ID","124"),("ASC_APPROVED_COMMIT","b"*40),("ASC_APPROVED_MODE",p.MODE_UPLOAD),("ASC_RUN_APPROVAL_SHA256","x"),("ASC_EXCLUSIVE_OPERATION_REVIEWED","false"),("ASC_NO_REPIN_OR_RESEND","false"),("ASC_APPROVED_AT",str(now+1)),("ASC_APPROVED_UNTIL",str(now)),("ASC_APPROVED_UNTIL",str(now+1200)),("ASC_APPROVED_BUILD","2"),("ASC_APPROVED_VERSION","9.9"),("RUNNER_DEBUG","1")]:
  deny(lambda k=k,v=v:p.load_binding(secret(),dict(e,**{k:v}),p.MODE_DIAG,now))
 for k,v in [("role","Admin"),("scope","all-apps"),("public_key_sha256","a"*64),("binding_review_until",now-1),("binding_review_until",now+91*86400),("static_approval_sha256","x"),("target",dict(binding["target"],repository_id="99")),("target",dict(binding["target"],first_release_only=False)),("key_id","x"),("issuer","x")]:
@@ -59,4 +59,53 @@ asc=workflow[workflow.index("  asc_verify:"):]
 ck(asc.count("runs-on: ubuntu-24.04")==2 and "environment: owner-release" in asc and "needs: asc_verify" in asc)
 ck("secrets.ASC_RELEASE_CREDENTIAL_B64" in asc and asc.count("secrets.")==1 and "RELEASE_P12" not in asc and "xcodebuild" not in asc and "UPLOAD_API_KEY_B64" not in workflow and "tools/owner_signing.py upload" not in workflow)
 ck(asc.count("!inputs.internal_upload")==2 and "cancel-in-progress: false" in workflow)
+# v3 read-only fallback and independent stage reporting.
+import urllib.error
+from asc_diagnostic import error_category
+direct=prefix+"/buildUploads";rel=prefix+"/relationships/buildUploads";detail="/v1/buildUploads/opaque-id"
+upload={"type":"buildUploads","id":"opaque-id","attributes":{"cfBundleShortVersionString":"0.1.0","cfBundleVersion":"1","createdDate":"2026-12-25T10:00:00Z","platform":"IOS","state":{"state":"PROCESSING"}}}
+secret_error="SYNTHETIC_PAYLOAD_NEVER_PRINT"
+def err(url,status=403,code="FORBIDDEN"):
+ return urllib.error.HTTPError(url,status,secret_error,{},io.BytesIO(json.dumps({"errors":[{"status":str(status),"code":code,"detail":secret_error}]}).encode()))
+def scenario(fault,expected_pass):
+ calls.clear();out=io.StringIO()
+ def tr(url,jwt):
+  z=urllib.parse.urlsplit(url);payload=json.loads(decode(jwt.split(".")[1]))
+  scope=z.path+("?filter[apps]=111" if z.path=="/v1/betaTesters" else "")
+  ck(payload["scope"]==["GET "+scope]);calls.append(z.path)
+  if z.path==direct:
+   if fault=="401":raise err(url,401,"UNAUTHORIZED")
+   if fault=="agreement":raise err(url,403,"FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED")
+   if fault=="partial":
+    if z.query:raise err(url)
+    return {"data":[upload],"links":{"next":"https://api.appstoreconnect.apple.com"+direct+"?cursor=x"},"meta":{"paging":{"total":2}}}
+   raise err(url,403,"FORBIDDEN" if fault!="unknown-code" else secret_error)
+  if z.path==rel:
+   if fault=="rel-forbidden":raise err(url)
+   if fault=="bad-page":return {"data":[],"links":{"next":"https://evil.example/hidden"},"meta":{"paging":{"total":1}}}
+   if fault=="detail" or fault=="wrong-detail" or fault=="deny-detail":
+    return page([{"type":"buildUploads","id":"opaque-id"}])
+   return page([])
+  if z.path==detail:
+   if fault=="deny-detail":raise err(url)
+   return {"data":dict(upload,id="wrong-id") if fault=="wrong-detail" else upload}
+  if z.path==prefix+"/betaGroups" and fault=="missing-group":return page([])
+  if z.path=="/v1/betaTesters" and fault=="wrong-tester":return page([{"id":"other","type":"betaTesters"}])
+  return copy.deepcopy(data[z.path])
+ with contextlib.redirect_stdout(out),patch("subprocess.Popen",side_effect=AssertionError("no subprocess")):
+  if expected_pass:ck(p.diagnostic_only(e,secret(),lambda:now,tr)==0)
+  else:deny(lambda:p.diagnostic_only(e,secret(),lambda:now,tr))
+ output=out.getvalue();ck(secret_error not in output and "opaque-id" not in output and "org.example.synthetic.camera" not in output)
+ ck(("ASC_READ_ONLY_RELATIONSHIP_DIAGNOSTIC_PASS_NO_UPLOAD" in output)==expected_pass)
+ ck("stage=ASC_BUILDS result=PASS count=0" in output and "stage=ASC_APP_TESTERS" in output)
+ ck((rel in calls)==(fault not in {"401","partial","agreement"}))
+ ck((detail in calls)==(fault in {"detail","wrong-detail","deny-detail"}))
+ if fault=="missing-group":ck("/v1/betaGroups/group/betaTesters" not in calls and "result=SKIPPED" in output)
+ if fault=="detail":ck("stage=ASC_UPLOAD_DETAILS result=MATCH count=1" in output)
+ if fault=="unknown-code":ck("code=UNKNOWN" in output)
+for f in ("empty","unknown-code","401","agreement","partial","rel-forbidden","bad-page","detail","wrong-detail","deny-detail","missing-group","wrong-tester"):
+ scenario(f,f in {"empty","unknown-code"})
+# Unknown/malformed/oversized/mixed bodies never emit arbitrary strings.
+for raw in (b"",b"not json",b"x"*65537,b'{"errors":[{"status":"403","code":"FORBIDDEN"},{"status":"403","code":"SECRET"}]}',b'{"errors":[{"status":"401","code":"FORBIDDEN"}]}',b'{"errors":[{"status":"403","code":"FORBIDDEN","code":"SECRET"}]}'):
+ ck(error_category(urllib.error.HTTPError("https://example.invalid",403,"",{},io.BytesIO(raw)))=="UNKNOWN")
 print(f"PERSISTENT_DIAGNOSTIC_PC_PASS {n} checks {time.perf_counter()-t:.6f}s")

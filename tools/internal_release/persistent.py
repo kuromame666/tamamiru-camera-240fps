@@ -62,8 +62,9 @@ def make_persistent_gate(*args,**kwargs):
 
 def diagnostic_only(env,secret,now=lambda:int(time.time()),transport=https_get,diag=None):
     expected,fields,key=load_binding(secret,env,MODE_DIAG,now())
-    api=ReadOnlyASC(fields,load_key(key,dict(fields)["public_key_sha256"]),now,transport,diag)
-    api.initial()
+    from asc_diagnostic import DiagnosticASC
+    api=DiagnosticASC(fields,load_key(key,dict(fields)["public_key_sha256"]),now,transport,diag)
+    alternate=api.diagnose()
     # No signing runner, archive, P12 parsing, reservation or Xcode export.
-    print("ASC_READ_ONLY_PREFLIGHT_PASS_NO_UPLOAD",flush=True)
+    print("ASC_READ_ONLY_RELATIONSHIP_DIAGNOSTIC_PASS_NO_UPLOAD" if alternate else "ASC_READ_ONLY_PREFLIGHT_PASS_NO_UPLOAD",flush=True)
     return 0
