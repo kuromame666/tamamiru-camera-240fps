@@ -100,7 +100,22 @@ def inspect(version,sdk,helptext):
     return {"xcode_sdk_26_plus":supported,"flags":flags,"keys":keys,"semantics":semantic,"provisioning_mutation_warning_seen":warns,
             "capability_syntax_confirmed":supported and all(flags.values()) and all(keys.values()) and all(semantic.values())}
 
-def run():
+def manual_help_verified(helptext):
+    matches=list(re.finditer(r"(?m)^[ \t]*-allowProvisioningUpdates(?:[ \t]|$)",helptext))
+    if len(matches)!=1:return False
+    tail=helptext[matches[0].end():]
+    end=re.search(r"(?m)^[ \t]*-[A-Za-z]",tail)
+    if end is None:return False
+    body=" ".join(tail[:end.start()].split())
+    # Explicit Apple help description; no inference from the general mutation warning.
+    # An unknown/changed paragraph is unconfirmed, not permission to add the flag.
+    pattern=(r"Allow xcodebuild to communicate with the Apple Developer website\. "
+      r"For automatically signed targets, xcodebuild will create and update profiles, app IDs, and certificates\. "
+      r"For manually signed targets, xcodebuild will download missing or updated provisioning profiles\. "
+      r"Requires a developer account to have been added in Xcode.s Accounts preference pane or an App Store Connect authentication key to be supplied with the -authenticationKeyPath, -authenticationKeyID, and -authenticationKeyIssuerID parameters\.")
+    return re.fullmatch(pattern,body,re.I) is not None
+
+def run(require_manual=False):
     try:
         def cap(args):
             p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,check=False)
@@ -109,7 +124,12 @@ def run():
             return (p.stdout+p.stderr).decode("utf-8","strict")
         version=cap(["xcodebuild","-version"])
         sdk=cap(["xcrun","--sdk","iphoneos","--show-sdk-version"]).strip()
-        r=inspect(version,sdk,cap(["xcodebuild","-help"]))
+        helptext=cap(["xcodebuild","-help"])
+        r=inspect(version,sdk,helptext)
+        if require_manual:
+            manual=manual_help_verified(helptext)
+            print("MANUAL_PROVISIONING_HELP_CONFIRMED" if manual else "MANUAL_PROVISIONING_HELP_UNCONFIRMED")
+            if not manual:return 2
         # Static allowlisted names and booleans only, never help text or values.
         for k in ("xcode_sdk_26_plus","provisioning_mutation_warning_seen"):
             print(k+"="+str(r[k]).lower())
@@ -123,4 +143,4 @@ def run():
         return 2
 
 if __name__=="__main__":
-    sys.exit(run())
+    sys.exit(run(require_manual=sys.argv[1:]==["--manual"]))

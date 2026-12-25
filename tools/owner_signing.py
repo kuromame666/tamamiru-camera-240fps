@@ -1,4 +1,4 @@
-"""Owner-only signature proof. No upload path, no artifact/log publication."""
+"""Owner-only signature proof with separate explicit internal release mode."""
 import base64,datetime as dt,hashlib,json,os,pathlib,plistlib,re,secrets,shlex,signal,subprocess,sys,tempfile,time,uuid,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 class Gate(Exception):pass
@@ -186,7 +186,22 @@ def verify_zip(ipa):
         for i in z.infolist():
             p=pathlib.PurePosixPath(i.filename)
             need(not p.is_absolute() and ".." not in p.parts and "\\" not in i.filename and ((i.external_attr>>16)&0o170000)!=0o120000)
-def sign(r,q,raw,p12,password,w,home,diag=None):
+def verify_archive_app(r,archive,w,q,leaf):
+    # Additional local read-only archive proof; existing exported IPA checks
+    # remain independent and unchanged.
+    apps=list((archive/"Products/Applications").glob("*.app"))
+    need(len(apps)==1 and apps[0].name=="TamamiruCaptureTest.app" and not apps[0].is_symlink())
+    app=apps[0]
+    r.call(["codesign","--verify","--deep","--strict",str(app)])
+    embedded=(app/"embedded.mobileprovision").read_bytes()
+    need(profile(embedded,decode(r,embedded,w,"archive-embedded.mobileprovision"),q)==leaf)
+    signed_entitlements(plistlib.loads(r.call(["codesign","-d","--entitlements","-","--xml",str(app)])),q)
+    r.call(["codesign","-d","--extract-certificates="+str(w/"archive-leaf-"),str(app)])
+    need(sha((w/"archive-leaf-0").read_bytes())==q["leaf_sha256"])
+    info=read(app/"Info.plist");signed_info(info,q)
+    need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy") and not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
+    return {"bundle":info["CFBundleIdentifier"],"team":q["team"],"profile_uuid":q["profile_uuid"],"leaf_sha1":leaf,"version":info["CFBundleShortVersionString"],"build":info["CFBundleVersion"]}
+def sign(r,q,raw,p12,password,w,home,diag=None,archive_gate=None):
     mark(diag,"SDK_CHECK")
     version=r.call(["xcodebuild","-version"]).decode()
     sdk=r.call(["xcrun","--sdk","iphoneos","--show-sdk-version"]).decode().strip()
@@ -230,8 +245,12 @@ def sign(r,q,raw,p12,password,w,home,diag=None):
         mark(diag,"ARCHIVE")
         archive=w/"Capture.xcarchive";export=w/"export";options=w/"ExportOptions.plist";options.write_bytes(plistlib.dumps(export_options(q,leaf)))
         r.call(["xcodebuild","archive","-project","TamamiruCaptureTest.xcodeproj","-scheme","TamamiruCaptureTest","-configuration","Release","-sdk","iphoneos","-destination","generic/platform=iOS","-archivePath",str(archive),"-derivedDataPath",str(w/"Derived"),"CODE_SIGNING_ALLOWED=YES","CODE_SIGNING_REQUIRED=YES","CODE_SIGN_STYLE=Manual","DEVELOPMENT_TEAM="+q["team"],"PRODUCT_BUNDLE_IDENTIFIER="+q["bundle"],"CODE_SIGN_IDENTITY="+leaf,"PROVISIONING_PROFILE_SPECIFIER="+q["profile_uuid"]])
+        if archive_gate is not None:
+            archive_gate.before_archive_validation(archive)
+            archive_gate.after_archive(archive,verify_archive_app(r,archive,w,q,leaf))
         mark(diag,"EXPORT")
         r.call(["xcodebuild","-exportArchive","-archivePath",str(archive),"-exportPath",str(export),"-exportOptionsPlist",str(options)])
+        if archive_gate is not None:archive_gate.after_export(archive)
         mark(diag,"IPA_CONTAINER")
         ipas=list(export.glob("*.ipa"));need(len(ipas)==1 and ipas[0].stat().st_size>0);ipa=ipas[0]
         verify_zip(ipa);r.call(["ditto","-x","-k",str(ipa),str(w/"extracted")])
@@ -246,11 +265,16 @@ def sign(r,q,raw,p12,password,w,home,diag=None):
         r.call(["codesign","-d","--extract-certificates="+str(w/"leaf-"),str(app)])
         need(sha((w/"leaf-0").read_bytes())==q["leaf_sha256"])
         mark(diag,"IPA_INFO")
-        signed_info(read(app/"Info.plist"),q)
+        verified_info=read(app/"Info.plist");signed_info(verified_info,q)
         mark(diag,"IPA_STRUCTURE")
         need(read(app/"PrivacyInfo.xcprivacy")==read(ROOT/"CaptureTest/PrivacyInfo.xcprivacy") and not (app/"Watch").exists() and not any(app.rglob("*.appex")) and not any(app.rglob("*.app")))
+        if archive_gate is not None:
+            archive_gate.verified(archive,options,ipa,{"bundle":verified_info["CFBundleIdentifier"],"team":q["team"],"profile_uuid":q["profile_uuid"],"leaf_sha1":leaf,"version":verified_info["CFBundleShortVersionString"],"build":verified_info["CFBundleVersion"]})
         mark(diag,"VERIFIED")
         # No upload, artifact, public receipt, or private output copying. Temporary directory owns the IPA.
+    except BaseException:
+        if archive_gate is not None:archive_gate.abort()
+        raise
     finally:
         if diag is not None:diag.keychain="PENDING" if installed or switched or created else "NOT_REQUIRED"
         if installed:
@@ -263,19 +287,28 @@ def sign(r,q,raw,p12,password,w,home,diag=None):
         if diag is not None and diag.keychain=="PENDING":
             diag.keychain="FAILED_OR_UNKNOWN" if cleanup_failed else "COMPLETE"
         if cleanup_failed and diag is not None and diag.stage=="VERIFIED":diag.mark("CLEANUP")
+        if cleanup_failed and archive_gate is not None:archive_gate.abort()
         need(not cleanup_failed)
+    if archive_gate is not None:archive_gate.after_cleanup()
 def main():
     os.umask(0o077);sys.dont_write_bytecode=True
     diag=Diagnostic()
     try:
-        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign"})
-        signing=sys.argv[1]=="sign"
+        need(len(sys.argv)==2 and sys.argv[1] in {"guard","sign","upload_guard","upload"})
+        upload=sys.argv[1]=="upload"
+        signing=sys.argv[1] in {"sign","upload"}
+        upload_inputs={k:os.environ.pop(k,None) for k in ("UPLOAD_CONTRACT_B64","UPLOAD_API_KEY_B64")}
         inputs={k:os.environ.pop(k,None) for k in SECRET_KEYS}
         need(os.environ.pop("RELEASE_POLICY_JSON",None) is None)
         diag.mark("SOURCE_GUARD");source_gate()
+        if sys.argv[1] in {"upload_guard","upload"}:
+            sys.path.insert(0,str(ROOT/"tools/internal_release"))
+            from operational import preguard,make_gate
+            preguard(os.environ)
         if not signing:print("OWNER_SOURCE_GATE_PASS");return 0
         guard(os.environ)
         q,raw,p12,password=parse_secrets(inputs,diag)
+        gate=make_gate(os.environ,upload_inputs,q) if upload else None
         def interrupt(*_):raise Gate()
         signal.signal(signal.SIGTERM,interrupt);signal.signal(signal.SIGINT,interrupt)
         failed=False
@@ -284,7 +317,7 @@ def main():
         try:
             with tempfile.TemporaryDirectory(prefix="camera-release-") as tmp:
                 entered=True
-                try:sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home(),diag)
+                try:sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home(),diag,archive_gate=gate)
                 except BaseException:failed=True
             diag.temp="COMPLETE"
         except BaseException:
@@ -293,9 +326,12 @@ def main():
             raise Gate() from None
         need(not failed)
         diag.mark("COMPLETE");diag.emit()
+        if upload:return gate.emit()
         print("SIGNED_LOCAL_CHECK_PASS_NO_UPLOAD_NO_ARTIFACT");return 0
     except BaseException:
         # No exception details or subprocess output: logs are public.
         diag.emit()
-        print("OWNER_RELEASE_GATE_REJECTED",file=sys.stderr);return 2
+        print("OWNER_RELEASE_GATE_REJECTED",file=sys.stderr)
+        if len(sys.argv)==2 and sys.argv[1]=="upload":print("UPLOAD_UNCONFIRMED_REVOKE_KEY_NO_RETRY")
+        return 2
 if __name__=="__main__":sys.exit(main())
