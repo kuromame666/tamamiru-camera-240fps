@@ -54,6 +54,19 @@ def need(condition):
     if not condition:raise Gate()
 def sha(b):return hashlib.sha256(b).hexdigest()
 def read(p):return plistlib.loads(p.read_bytes())
+def canonical_created_temp(path):
+    # Called only on the freshly allocated TemporaryDirectory root. macOS may
+    # report /var/... even though /private/var/... is its canonical location.
+    # Never normalize a supplied archive or child path after it was created.
+    import stat
+    p=pathlib.Path(path)
+    need(p.is_absolute() and not p.is_symlink())
+    before=p.lstat();need(stat.S_ISDIR(before.st_mode) and before.st_uid==os.getuid() and before.st_mode&0o077==0)
+    resolved=p.resolve(strict=True)
+    after=resolved.lstat()
+    need(not resolved.is_symlink() and stat.S_ISDIR(after.st_mode) and (before.st_dev,before.st_ino)==(after.st_dev,after.st_ino) and resolved.resolve(strict=True)==resolved)
+    return resolved
+
 def has(s,pattern):return isinstance(s,str) and re.fullmatch(pattern,s) is not None
 def guard(env,head=None):
     owner=env.get("GITHUB_REPOSITORY_OWNER")
@@ -317,7 +330,7 @@ def main():
         try:
             with tempfile.TemporaryDirectory(prefix="camera-release-") as tmp:
                 entered=True
-                try:sign(Runner(),q,raw,p12,password,pathlib.Path(tmp),pathlib.Path.home(),diag,archive_gate=gate)
+                try:sign(Runner(),q,raw,p12,password,canonical_created_temp(tmp),pathlib.Path.home(),diag,archive_gate=gate)
                 except BaseException:failed=True
             diag.temp="COMPLETE"
         except BaseException:
