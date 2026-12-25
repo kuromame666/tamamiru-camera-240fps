@@ -17,6 +17,11 @@ on:
         type: boolean
         required: true
         default: false
+      help_diagnostic_only:
+        description: Targeted nonsecret help diagnostic (requires verify_only)
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -33,7 +38,7 @@ env:
 jobs:
   verify:
     if: >-
-      ((inputs.verify_only && !inputs.authorize_signing_only && !inputs.internal_upload) || (!inputs.verify_only && inputs.authorize_signing_only != inputs.internal_upload)) &&
+      ((inputs.verify_only && !inputs.authorize_signing_only && !inputs.internal_upload) || (!inputs.verify_only && !inputs.help_diagnostic_only && inputs.authorize_signing_only != inputs.internal_upload)) &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
       github.ref_protected == true &&
@@ -56,7 +61,17 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
+      - name: Targeted nonsecret help diagnostic only
+        if: ${{ inputs.verify_only && inputs.help_diagnostic_only && !inputs.authorize_signing_only && !inputs.internal_upload }}
+        run: |
+          python3 tools/owner_signing.py guard
+          test "${RUNNER_ARCH:-}" = X64
+          test "$(uname -m)" = x86_64
+          test "${RUNNER_DEBUG:-}" != 1
+          python3 tests/test_manual_help_diagnostic.py
+          python3 tools/manual_help_diagnostic.py
       - name: Confirm standard Intel Xcode and iOS SDK before work
+        if: ${{ !inputs.help_diagnostic_only }}
         run: |
           set -euo pipefail
           test "${RUNNER_ARCH:-}" = X64
@@ -67,6 +82,7 @@ jobs:
           python3 -c 'import re,sys; v=re.search(r"(?m)^Xcode (\d+)\.\d+(?:\.\d+)?$",sys.argv[1]); s=re.fullmatch(r"\d+(?:\.\d+)*",sys.argv[2]); sys.exit(0 if v and s and int(v[1])>=26 and int(sys.argv[2].split(".")[0])>=26 else 2)' "$version" "$sdk"
           printf '%s\n' INTEL_XCODE_IOS_SDK_26_PLUS_CONFIRMED
       - name: Approved source and synthetic regression
+        if: ${{ !inputs.help_diagnostic_only }}
         run: |
           set -euo pipefail
           python3 tools/owner_signing.py guard
@@ -77,13 +93,15 @@ jobs:
           python3 tools/build_unsigned.py
           python3 tools/verify_unsigned.py
       - name: Native metadata and manual export semantics (nonsecret)
-        if: ${{ inputs.verify_only || inputs.internal_upload }}
+        if: ${{ !inputs.help_diagnostic_only && (inputs.verify_only || inputs.internal_upload) }}
         run: |
           python3 tests/test_native_release.py
           python3 -m tools.xcode_help_probe --manual
       - name: Synthetic container compatibility
+        if: ${{ !inputs.help_diagnostic_only }}
         run: python3 tools/p12_probe.py
       - name: Nonsecret masking canary (review before signing)
+        if: ${{ !inputs.help_diagnostic_only }}
         run: |
           set -euo pipefail
           test "${RUNNER_DEBUG:-}" != 1
@@ -102,6 +120,7 @@ jobs:
     if: >-
       needs.verify.result == 'success' &&
       !inputs.verify_only &&
+      !inputs.help_diagnostic_only &&
       (inputs.authorize_signing_only != inputs.internal_upload) &&
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
